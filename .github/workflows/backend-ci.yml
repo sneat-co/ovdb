@@ -1,0 +1,68 @@
+name: Backend CI
+
+on:
+  push:
+    branches: [main]
+    paths: [backend/**, .github/workflows/backend-ci.yml]
+  pull_request:
+    paths: [backend/**, .github/workflows/backend-ci.yml]
+
+concurrency:
+  group: backend-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  architecture:
+    name: Architecture guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Reject host and foreign implementation dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          set +e
+          forbidden_host="$(git grep -n -E 'github\.com/sneat-co/(sneat-go|sneat-bots)(/|"|$)' -- 'backend/**/*.go' backend/go.mod 2>&1)"
+          scan_status=$?
+          set -e
+          if (( scan_status > 1 )); then
+            echo "$forbidden_host"
+            exit "$scan_status"
+          fi
+          if (( scan_status == 0 )); then
+            echo "$forbidden_host"
+            echo "OVDB backend must not import a Sneat executable or bot delivery module."
+            exit 1
+          fi
+
+          set +e
+          backend_imports="$(git grep -n -E 'github\.com/sneat-co/[a-z0-9-]+/backend' -- 'backend/**/*.go' backend/go.mod 2>&1)"
+          scan_status=$?
+          set -e
+          if (( scan_status > 1 )); then
+            echo "$backend_imports"
+            exit "$scan_status"
+          fi
+          violations="$(printf '%s\n' "$backend_imports" | grep -Ev 'github\.com/sneat-co/(ovdb|ext-[a-z0-9-]+)/backend' || true)"
+          if [[ -n "$violations" ]]; then
+            echo "OVDB backend may depend only on its own implementation or ext-*/backend contracts."
+            echo "$violations"
+            exit 1
+          fi
+
+  backend:
+    needs: architecture
+    uses: strongo/cicd/.github/workflows/workflow.yml@63952f8f48296bf5cbce9c91be579827b7b9cd06
+    permissions:
+      contents: write
+    secrets:
+      GH_TOKEN: ${{ secrets.SNEAT_CI_READWRITE_TOKEN }}
+    with:
+      working_directory: backend
+      disable-version-bumping: true
+      GOPRIVATE: github.com/sneat-co
+      goprivate_git_host: github.com/sneat-co
+      tag_prefix: backend/v
+      # Initial measured coverage is 81.4%; this floor is non-decreasing.
+      min_test_coverage_percent: 81.0

@@ -1,0 +1,45 @@
+// Package const4ovdb defines constants for the OVDB (OpenVaultDB) extension.
+//
+// OVDB lets a space store its data in the user's own GitHub repository via
+// inGitDB. This extension holds the control-plane metadata (access grants)
+// and the GitHub App token minting used by the backend write path.
+// Design: backstage/docs/roadmaps/ovdb-access-tokens-grants.md
+package const4ovdb
+
+import "github.com/sneat-co/sneat-go-core/coretypes"
+
+// ExtensionID is the OVDB extension ID: grant docs live at /spaces/{spaceID}/ext/ovdb/...
+const ExtensionID coretypes.ExtID = "ovdb"
+
+const (
+	// GrantsCollection is the sub-collection of the OVDB space module doc holding access grants.
+	GrantsCollection = "grants"
+
+	// GitHubGrantID is the fixed ID of the GitHub grant doc: one grant per space in v1.
+	GitHubGrantID = "github"
+
+	// ServerGrantID is the fixed ID of the OVDB-server grant doc:
+	// /spaces/{spaceID}/ext/ovdb/grants/server.
+	ServerGrantID = "server"
+)
+
+// Environment variable names for the Sneat GitHub App credentials used by token4ovdb.
+const (
+	// EnvGitHubAppID is the numeric GitHub App ID (or Client ID) of the Sneat GitHub App.
+	EnvGitHubAppID = "OVDB_GITHUB_APP_ID"
+
+	// EnvGitHubAppPrivateKey is the GitHub App private key,
+	// either as raw PEM or base64-encoded PEM (base64 is required for
+	// single-line env var storage, e.g. GAE app.yaml).
+	EnvGitHubAppPrivateKey = "OVDB_GITHUB_APP_PRIVATE_KEY"
+
+	// EnvGitHubOAuthClientID and EnvGitHubOAuthClientSecret are the Sneat GitHub
+	// App's user-authorization (OAuth) client credentials. They are used ONLY to
+	// verify that a grant caller actually controls the installation they claim —
+	// the anti-confused-deputy check in SetGitHubGrant (Decision 2 of the design
+	// doc). Token minting does NOT use these. When either is absent the check is
+	// dormant (skipped) so the feature stays fail-open until the owner configures
+	// OAuth; once BOTH are set the check becomes mandatory.
+	EnvGitHubOAuthClientID     = "OVDB_GITHUB_OAUTH_CLIENT_ID"
+	EnvGitHubOAuthClientSecret = "OVDB_GITHUB_OAUTH_CLIENT_SECRET"
+)
