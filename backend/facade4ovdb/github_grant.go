@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/ovdb/backend/dal4ovdb"
 	"github.com/sneat-co/ovdb/backend/dbo4ovdb"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
@@ -109,7 +110,7 @@ func SetGitHubGrant(ctx facade.ContextWithUser, request SetGitHubGrantRequest) (
 				return err
 			}
 			grant := dal4ovdb.NewGitHubGrantEntry(request.SpaceID)
-			if err = tx.Get(ctx, grant.Record); err != nil && !dal.IsNotFound(err) {
+			if err = tx.Get(ctx, grant.Record); err != nil && !record.IsNotFound(err) {
 				return fmt.Errorf("failed to get GitHub grant record: %w", err)
 			}
 			now := time.Now()
@@ -150,7 +151,7 @@ func GetGitHubGrant(ctx facade.ContextWithUser, request dto4spaceus.SpaceRequest
 			}
 			grant := dal4ovdb.NewGitHubGrantEntry(request.SpaceID)
 			if err = tx.Get(ctx, grant.Record); err != nil {
-				if dal.IsNotFound(err) {
+				if record.IsNotFound(err) {
 					return nil // response.Grant stays nil
 				}
 				return fmt.Errorf("failed to get GitHub grant record: %w", err)
@@ -179,7 +180,7 @@ func RevokeGitHubGrant(ctx facade.ContextWithUser, request dto4spaceus.SpaceRequ
 			}
 			grant := dal4ovdb.NewGitHubGrantEntry(request.SpaceID)
 			if err = tx.Get(ctx, grant.Record); err != nil {
-				if dal.IsNotFound(err) {
+				if record.IsNotFound(err) {
 					return validation.NewBadRequestError(errors.New("space has no GitHub grant to revoke"))
 				}
 				return fmt.Errorf("failed to get GitHub grant record: %w", err)

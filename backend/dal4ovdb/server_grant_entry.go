@@ -1,8 +1,7 @@
 package dal4ovdb
 
 import (
-	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/record"
+	dalrecord "github.com/dal-go/record"
 	"github.com/sneat-co/ovdb/backend/const4ovdb"
 	"github.com/sneat-co/ovdb/backend/dbo4ovdb"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
@@ -10,10 +9,10 @@ import (
 )
 
 // ServerGrantEntry is a record wrapper for the OVDB-server grant doc of a space.
-type ServerGrantEntry = record.DataWithID[string, *dbo4ovdb.ServerGrantDbo]
+type ServerGrantEntry = dalrecord.DataWithID[string, *dbo4ovdb.ServerGrantDbo]
 
 // NewServerGrantKey creates a key for the /spaces/{spaceID}/ext/ovdb/grants/server doc.
-func NewServerGrantKey(spaceID coretypes.SpaceID) *dal.Key {
+func NewServerGrantKey(spaceID coretypes.SpaceID) *dalrecord.Key {
 	return dbo4spaceus.NewSpaceModuleItemKey(spaceID, const4ovdb.ExtensionID, const4ovdb.GrantsCollection, const4ovdb.ServerGrantID)
 }
 
@@ -29,6 +28,6 @@ func NewServerGrantEntryWithData(spaceID coretypes.SpaceID, data *dbo4ovdb.Serve
 	grant.FullID = string(spaceID) + ":" + const4ovdb.ServerGrantID
 	grant.Key = key
 	grant.Data = data
-	grant.Record = dal.NewRecordWithData(key, data)
+	grant.Record = dalrecord.NewRecordWithData(key, data)
 	return grant
 }

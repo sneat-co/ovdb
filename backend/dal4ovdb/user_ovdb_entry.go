@@ -1,7 +1,7 @@
 package dal4ovdb
 
 import (
-	"github.com/dal-go/dalgo/record"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/ovdb/backend/const4ovdb"
 	"github.com/sneat-co/ovdb/backend/dbo4ovdb"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"

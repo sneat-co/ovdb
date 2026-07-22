@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/ovdb/backend/const4ovdb"
 	"github.com/sneat-co/ovdb/backend/dal4ovdb"
 	"github.com/sneat-co/ovdb/backend/dbo4ovdb"
@@ -22,14 +23,14 @@ type fakeServerTx struct {
 	serverGrantData   dbo4ovdb.ServerGrantDbo
 }
 
-func (f *fakeServerTx) Get(ctx context.Context, r dal.Record) error {
+func (f *fakeServerTx) Get(ctx context.Context, r record.Record) error {
 	key := r.Key()
 	if key.Collection() == const4ovdb.GrantsCollection {
 		switch key.ID {
 		case const4ovdb.ServerGrantID:
 			if !f.serverGrantExists {
-				r.SetError(dal.ErrRecordNotFound)
-				return dal.ErrRecordNotFound
+				r.SetError(record.ErrRecordNotFound)
+				return record.ErrRecordNotFound
 			}
 			r.SetError(nil)
 			*(r.Data().(*dbo4ovdb.ServerGrantDbo)) = f.serverGrantData

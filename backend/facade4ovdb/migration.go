@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/ovdb/backend/dal4ovdb"
 	"github.com/sneat-co/ovdb/backend/dbo4ovdb"
 	"github.com/sneat-co/ovdb/backend/migrate2ovdb"
@@ -58,7 +59,7 @@ func authorizeAndLoadGrant(ctx facade.ContextWithUser, request dto4spaceus.Space
 			}
 			grant := dal4ovdb.NewGitHubGrantEntry(request.SpaceID)
 			if err = tx.Get(ctx, grant.Record); err != nil {
-				if dal.IsNotFound(err) {
+				if record.IsNotFound(err) {
 					return fmt.Errorf("%w: space has no OVDB GitHub grant — connect a repo first", facade.ErrBadRequest)
 				}
 				return fmt.Errorf("failed to get GitHub grant record: %w", err)
