@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/ovdb/backend/const4ovdb"
 	"github.com/sneat-co/ovdb/backend/dbo4ovdb"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
@@ -78,7 +79,7 @@ func SetUserOvdbCredentials(ctx facade.ContextWithUser, request SetUserOvdbCrede
 	spaceID := string(request.SpaceID)
 	return runUserOvdbExtWorker(ctx, userID,
 		func(ctx context.Context, tx dal.ReadwriteTransaction, param *dal4userus.UserExtWorkerParams[dbo4ovdb.UserOvdbDbo]) error {
-			if err := tx.Get(ctx, param.UserExt.Record); err != nil && !dal.IsNotFound(err) {
+			if err := tx.Get(ctx, param.UserExt.Record); err != nil && !record.IsNotFound(err) {
 				return fmt.Errorf("failed to get user OVDB ext record: %w", err)
 			}
 			if param.UserExt.Data.Credentials == nil {
@@ -116,7 +117,7 @@ func DeleteUserOvdbCredentials(ctx facade.ContextWithUser, request DeleteUserOvd
 	return runUserOvdbExtWorker(ctx, userID,
 		func(ctx context.Context, tx dal.ReadwriteTransaction, param *dal4userus.UserExtWorkerParams[dbo4ovdb.UserOvdbDbo]) error {
 			if err := tx.Get(ctx, param.UserExt.Record); err != nil {
-				if dal.IsNotFound(err) {
+				if record.IsNotFound(err) {
 					return nil // nothing to delete — idempotent
 				}
 				return fmt.Errorf("failed to get user OVDB ext record: %w", err)

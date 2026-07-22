@@ -9,7 +9,8 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/dalgo/recordset"
-	"github.com/dal-go/dalgo/update"
+	"github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/ovdb/backend/const4ovdb"
 	"github.com/sneat-co/ovdb/backend/dal4ovdb"
 	"github.com/sneat-co/ovdb/backend/dbo4ovdb"
@@ -29,52 +30,52 @@ const (
 type fakeTx struct {
 	grantExists bool
 	grantData   dbo4ovdb.GitHubGrantDbo
-	setRecords  []dal.Record
+	setRecords  []record.Record
 }
 
 func (f *fakeTx) ID() string                      { return "fake-tx" }
 func (f *fakeTx) Options() dal.TransactionOptions { return nil }
 
-func (f *fakeTx) Get(_ context.Context, r dal.Record) error {
+func (f *fakeTx) Get(_ context.Context, r record.Record) error {
 	key := r.Key()
 	switch {
 	case key.Collection() == const4ovdb.GrantsCollection:
 		if !f.grantExists {
-			r.SetError(dal.ErrRecordNotFound)
-			return dal.ErrRecordNotFound
+			r.SetError(record.ErrRecordNotFound)
+			return record.ErrRecordNotFound
 		}
 		r.SetError(nil)
 		*(r.Data().(*dbo4ovdb.GitHubGrantDbo)) = f.grantData
 		return nil
 	}
-	r.SetError(dal.ErrRecordNotFound)
-	return dal.ErrRecordNotFound
+	r.SetError(record.ErrRecordNotFound)
+	return record.ErrRecordNotFound
 }
 
-func (f *fakeTx) GetMulti(_ context.Context, _ []dal.Record) error { return nil }
-func (f *fakeTx) Set(_ context.Context, r dal.Record) error {
+func (f *fakeTx) GetMulti(_ context.Context, _ []record.Record) error { return nil }
+func (f *fakeTx) Set(_ context.Context, r record.Record) error {
 	f.setRecords = append(f.setRecords, r)
 	return nil
 }
-func (f *fakeTx) SetMulti(_ context.Context, _ []dal.Record) error { return nil }
-func (f *fakeTx) Insert(_ context.Context, _ dal.Record, _ ...dal.InsertOption) error {
+func (f *fakeTx) SetMulti(_ context.Context, _ []record.Record) error { return nil }
+func (f *fakeTx) Insert(_ context.Context, _ record.Record, _ ...dal.InsertOption) error {
 	return nil
 }
-func (f *fakeTx) InsertMulti(_ context.Context, _ []dal.Record, _ ...dal.InsertOption) error {
+func (f *fakeTx) InsertMulti(_ context.Context, _ []record.Record, _ ...dal.InsertOption) error {
 	return nil
 }
-func (f *fakeTx) Update(_ context.Context, _ *dal.Key, _ []update.Update, _ ...dal.Precondition) error {
+func (f *fakeTx) Update(_ context.Context, _ *record.Key, _ []update.Update, _ ...dal.Precondition) error {
 	return nil
 }
-func (f *fakeTx) UpdateRecord(_ context.Context, _ dal.Record, _ []update.Update, _ ...dal.Precondition) error {
+func (f *fakeTx) UpdateRecord(_ context.Context, _ record.Record, _ []update.Update, _ ...dal.Precondition) error {
 	return nil
 }
-func (f *fakeTx) UpdateMulti(_ context.Context, _ []*dal.Key, _ []update.Update, _ ...dal.Precondition) error {
+func (f *fakeTx) UpdateMulti(_ context.Context, _ []*record.Key, _ []update.Update, _ ...dal.Precondition) error {
 	return nil
 }
-func (f *fakeTx) Delete(_ context.Context, _ *dal.Key) error         { return nil }
-func (f *fakeTx) DeleteMulti(_ context.Context, _ []*dal.Key) error  { return nil }
-func (f *fakeTx) Exists(_ context.Context, _ *dal.Key) (bool, error) { return false, nil }
+func (f *fakeTx) Delete(_ context.Context, _ *record.Key) error         { return nil }
+func (f *fakeTx) DeleteMulti(_ context.Context, _ []*record.Key) error  { return nil }
+func (f *fakeTx) Exists(_ context.Context, _ *record.Key) (bool, error) { return false, nil }
 func (f *fakeTx) ExecuteQueryToRecordsReader(_ context.Context, _ dal.Query) (dal.RecordsReader, error) {
 	return nil, errors.New("not implemented")
 }

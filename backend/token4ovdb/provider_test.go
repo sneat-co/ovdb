@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/ovdb/backend/dbo4ovdb"
 )
 
@@ -23,7 +24,7 @@ type rwFakeDB struct {
 	txRan bool
 }
 
-func (f *rwFakeDB) Get(_ context.Context, r dal.Record) error {
+func (f *rwFakeDB) Get(_ context.Context, r record.Record) error {
 	r.SetError(nil)
 	*(r.Data().(*dbo4ovdb.GitHubGrantDbo)) = f.grant
 	return nil
@@ -40,13 +41,13 @@ type rwFakeTx struct {
 	db *rwFakeDB
 }
 
-func (t *rwFakeTx) Get(_ context.Context, r dal.Record) error {
+func (t *rwFakeTx) Get(_ context.Context, r record.Record) error {
 	r.SetError(nil)
 	*(r.Data().(*dbo4ovdb.GitHubGrantDbo)) = t.db.grant
 	return nil
 }
 
-func (t *rwFakeTx) Set(_ context.Context, r dal.Record) error {
+func (t *rwFakeTx) Set(_ context.Context, r record.Record) error {
 	t.db.grant = *(r.Data().(*dbo4ovdb.GitHubGrantDbo))
 	return nil
 }
@@ -129,10 +130,10 @@ type fakeDB struct {
 	grantData   dbo4ovdb.GitHubGrantDbo
 }
 
-func (f fakeDB) Get(_ context.Context, r dal.Record) error {
+func (f fakeDB) Get(_ context.Context, r record.Record) error {
 	if !f.grantExists {
-		r.SetError(dal.ErrRecordNotFound)
-		return dal.ErrRecordNotFound
+		r.SetError(record.ErrRecordNotFound)
+		return record.ErrRecordNotFound
 	}
 	r.SetError(nil)
 	*(r.Data().(*dbo4ovdb.GitHubGrantDbo)) = f.grantData

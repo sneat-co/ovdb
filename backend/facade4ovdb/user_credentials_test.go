@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/record"
 	"github.com/dal-go/dalgo/recordset"
-	"github.com/dal-go/dalgo/update"
+	dalrecord "github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/ovdb/backend/const4ovdb"
 	"github.com/sneat-co/ovdb/backend/dbo4ovdb"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
@@ -47,13 +47,13 @@ func mockUserExtWorkerWithData(
 			*data = *initial
 		}
 		key := dal4userus.NewUserExtKey(userID, coretypes.ExtID(const4ovdb.ExtensionID))
-		r := dal.NewRecordWithData(key, data)
+		r := dalrecord.NewRecordWithData(key, data)
 		if exists {
 			r.SetError(nil)
 		} else {
-			r.SetError(dal.ErrRecordNotFound)
+			r.SetError(dalrecord.ErrRecordNotFound)
 		}
-		entry := record.NewDataWithID(userID, key, data)
+		entry := dalrecord.NewDataWithID(userID, key, data)
 		entry.Record = r
 		param := &dal4userus.UserExtWorkerParams[dbo4ovdb.UserOvdbDbo]{
 			UserExt: entry,
@@ -75,31 +75,31 @@ type noopTx struct{}
 
 func (n *noopTx) ID() string                      { return "noop" }
 func (n *noopTx) Options() dal.TransactionOptions { return nil }
-func (n *noopTx) Get(_ context.Context, r dal.Record) error {
+func (n *noopTx) Get(_ context.Context, r dalrecord.Record) error {
 	// return the record state set during construction
 	return r.Error()
 }
-func (n *noopTx) GetMulti(_ context.Context, _ []dal.Record) error { return nil }
-func (n *noopTx) Set(_ context.Context, _ dal.Record) error        { return nil }
-func (n *noopTx) SetMulti(_ context.Context, _ []dal.Record) error { return nil }
-func (n *noopTx) Insert(_ context.Context, _ dal.Record, _ ...dal.InsertOption) error {
+func (n *noopTx) GetMulti(_ context.Context, _ []dalrecord.Record) error { return nil }
+func (n *noopTx) Set(_ context.Context, _ dalrecord.Record) error        { return nil }
+func (n *noopTx) SetMulti(_ context.Context, _ []dalrecord.Record) error { return nil }
+func (n *noopTx) Insert(_ context.Context, _ dalrecord.Record, _ ...dal.InsertOption) error {
 	return nil
 }
-func (n *noopTx) InsertMulti(_ context.Context, _ []dal.Record, _ ...dal.InsertOption) error {
+func (n *noopTx) InsertMulti(_ context.Context, _ []dalrecord.Record, _ ...dal.InsertOption) error {
 	return nil
 }
-func (n *noopTx) Update(_ context.Context, _ *dal.Key, _ []update.Update, _ ...dal.Precondition) error {
+func (n *noopTx) Update(_ context.Context, _ *dalrecord.Key, _ []update.Update, _ ...dal.Precondition) error {
 	return nil
 }
-func (n *noopTx) UpdateRecord(_ context.Context, _ dal.Record, _ []update.Update, _ ...dal.Precondition) error {
+func (n *noopTx) UpdateRecord(_ context.Context, _ dalrecord.Record, _ []update.Update, _ ...dal.Precondition) error {
 	return nil
 }
-func (n *noopTx) UpdateMulti(_ context.Context, _ []*dal.Key, _ []update.Update, _ ...dal.Precondition) error {
+func (n *noopTx) UpdateMulti(_ context.Context, _ []*dalrecord.Key, _ []update.Update, _ ...dal.Precondition) error {
 	return nil
 }
-func (n *noopTx) Delete(_ context.Context, _ *dal.Key) error         { return nil }
-func (n *noopTx) DeleteMulti(_ context.Context, _ []*dal.Key) error  { return nil }
-func (n *noopTx) Exists(_ context.Context, _ *dal.Key) (bool, error) { return false, nil }
+func (n *noopTx) Delete(_ context.Context, _ *dalrecord.Key) error         { return nil }
+func (n *noopTx) DeleteMulti(_ context.Context, _ []*dalrecord.Key) error  { return nil }
+func (n *noopTx) Exists(_ context.Context, _ *dalrecord.Key) (bool, error) { return false, nil }
 func (n *noopTx) ExecuteQueryToRecordsReader(_ context.Context, _ dal.Query) (dal.RecordsReader, error) {
 	return nil, errors.New("not implemented")
 }

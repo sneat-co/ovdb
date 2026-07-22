@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/ovdb/backend/dal4ovdb"
 	"github.com/sneat-co/ovdb/backend/dbo4ovdb"
 	"github.com/sneat-co/sneat-go-core/coretypes"
@@ -43,7 +44,7 @@ func (p spaceTokenProvider) Token(ctx context.Context) (string, error) {
 	}
 	grant := dal4ovdb.NewGitHubGrantEntry(p.spaceID)
 	if err = db.Get(ctx, grant.Record); err != nil {
-		if dal.IsNotFound(err) {
+		if record.IsNotFound(err) {
 			return "", fmt.Errorf("space %s has no OVDB GitHub grant", p.spaceID)
 		}
 		return "", fmt.Errorf("failed to get OVDB GitHub grant of space %s: %w", p.spaceID, err)

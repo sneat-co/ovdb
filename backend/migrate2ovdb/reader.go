@@ -6,6 +6,7 @@ import (
 	"reflect"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 )
@@ -77,8 +78,8 @@ func (r *FirestoreSpaceReader) readCollection(ctx context.Context, spaceID coret
 	spaceModuleKey := dbo4spaceus.NewSpaceModuleKey(spaceID, ref.Module)
 	collectionRef := dal.NewCollectionRef(ref.Collection, "", spaceModuleKey)
 
-	query := dal.From(collectionRef).NewQuery().SelectIntoRecord(func() dal.Record {
-		return dal.NewRecordWithIncompleteKey(ref.Collection, reflect.String, new(map[string]any))
+	query := dal.From(collectionRef).NewQuery().SelectIntoRecord(func() record.Record {
+		return record.NewRecordWithIncompleteKey(ref.Collection, reflect.String, new(map[string]any))
 	})
 
 	dalRecords, err := dal.ExecuteQueryAndReadAllToRecords(ctx, query, r.db)
