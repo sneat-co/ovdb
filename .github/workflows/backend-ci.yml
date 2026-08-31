@@ -53,7 +53,7 @@ jobs:
 
   backend:
     needs: architecture
-    uses: strongo/cicd/.github/workflows/workflow.yml@63952f8f48296bf5cbce9c91be579827b7b9cd06
+    uses: strongo/cicd/.github/workflows/workflow.yml@v1.14.8
     permissions:
       contents: write
     secrets:
