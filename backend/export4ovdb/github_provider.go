@@ -140,9 +140,26 @@ func (p *GitHubProvider) RefreshExport(ctx context.Context, r *Receipt) (Receipt
 	if err != nil {
 		return Receipt{}, fmt.Errorf("read export pull request: %w", err)
 	}
-	r.ExportHeadSHA = pr.GetHead().GetSHA()
+	expectedHead := r.ExportHeadSHA
+	observedHead := pr.GetHead().GetSHA()
+	if expectedHead != "" && observedHead != expectedHead {
+		return *r, fmt.Errorf("%w: export pull request head changed", ErrExportConflict)
+	}
+	r.ExportHeadSHA = observedHead
 	r.MergeCommitSHA = pr.GetMergeCommitSHA()
+	defaultRef, _, err := client.Git.GetRef(ctx, r.Owner, r.Repository, "heads/"+r.Branch)
+	if err != nil {
+		return *r, fmt.Errorf("read export default branch head: %w", err)
+	}
+	defaultHead := defaultRef.GetObject().GetSHA()
 	if pr.GetMerged() {
+		if r.MergeCommitSHA == "" {
+			return *r, fmt.Errorf("%w: merged pull request has no merge commit", ErrExportConflict)
+		}
+		comparison, _, err := client.Repositories.CompareCommits(ctx, r.Owner, r.Repository, defaultHead, r.MergeCommitSHA, nil)
+		if err != nil || (comparison.GetStatus() != "behind" && comparison.GetStatus() != "identical") {
+			return *r, fmt.Errorf("%w: merge commit is not on current default branch", ErrExportConflict)
+		}
 		r.State = StateMerged
 		return *r, nil
 	}
@@ -150,19 +167,26 @@ func (p *GitHubProvider) RefreshExport(ctx context.Context, r *Receipt) (Receipt
 		r.State = StateClosedUnmerged
 		return *r, nil
 	}
+	if r.BaseHeadSHA != "" && defaultHead != r.BaseHeadSHA {
+		return *r, fmt.Errorf("%w: default branch advanced", ErrExportConflict)
+	}
 	checks, _, err := client.Checks.ListCheckRunsForRef(ctx, r.Owner, r.Repository, r.ExportHeadSHA, nil)
 	if err != nil {
 		return Receipt{}, fmt.Errorf("read export checks: %w", err)
 	}
 	if checks.GetTotal() == 0 {
-		r.State = StateReadyToMerge
+		r.State = StateCreating
 		return *r, nil
 	}
 	r.CheckedHeadSHA = r.ExportHeadSHA
 	conclusion := connection4ovdb.CheckSuccess
 	for _, run := range checks.CheckRuns {
+		if run.GetStatus() != "completed" {
+			conclusion = connection4ovdb.CheckActionRequired
+			break
+		}
 		if run.GetConclusion() != "success" {
-			conclusion = connection4ovdb.CheckFailure
+			conclusion = connection4ovdb.CheckConclusion(run.GetConclusion())
 			break
 		}
 	}
