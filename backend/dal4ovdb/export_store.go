@@ -40,7 +40,7 @@ func (s *ExportStore) CreateExport(ctx context.Context, v *export4ovdb.Receipt) 
 		k := record.NewKeyWithID(exportsCollection, v.ID)
 		existing := new(export4ovdb.Receipt)
 		if err := tx.Get(ctx, record.NewRecordWithData(k, existing)); err == nil {
-			return nil
+			return export4ovdb.ErrExportConflict
 		} else if !record.IsNotFound(err) {
 			return err
 		}

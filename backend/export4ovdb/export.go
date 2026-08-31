@@ -18,9 +18,9 @@ import (
 const SneatAppSpaceExportProfile = "sneat.app-space-export.v1"
 
 var (
-	ErrExportNotFound            = errors.New("Space export not found")
+	ErrExportNotFound            = errors.New("space export not found")
 	ErrRepeatedExport            = errors.New("a merged Space export already exists")
-	ErrExportConflict            = errors.New("Space export conflicts with repository state")
+	ErrExportConflict            = errors.New("space export conflicts with repository state")
 	ErrSnapshotReaderUnavailable = errors.New("complete Space snapshot reader is not configured")
 )
 
@@ -40,6 +40,7 @@ type File struct {
 	Content []byte
 }
 type Snapshot struct {
+	SpaceID        string
 	SourceRevision string
 	SchemaIdentity string
 	CreatedAt      time.Time
@@ -64,6 +65,9 @@ type Receipt struct {
 	SourceRevision  string                          `json:"sourceRevision" firestore:"sourceRevision"`
 	SchemaIdentity  string                          `json:"schemaIdentity" firestore:"schemaIdentity"`
 	RepositoryID    int64                           `json:"repositoryId" firestore:"repositoryId"`
+	InstallationID  int64                           `json:"installationId" firestore:"installationId"`
+	Owner           string                          `json:"owner" firestore:"owner"`
+	Repository      string                          `json:"repository" firestore:"repository"`
 	Branch          string                          `json:"branch" firestore:"branch"`
 	BaseHeadSHA     string                          `json:"baseHeadSha" firestore:"baseHeadSha"`
 	ExportBranch    string                          `json:"exportBranch" firestore:"exportBranch"`
@@ -83,7 +87,7 @@ func (r Request) Validate() error {
 		return errors.New("application, connection, Space, and idempotency identities are required")
 	}
 	if strings.ContainsAny(r.SpaceID, "/\\") || strings.Contains(r.SpaceID, "..") {
-		return errors.New("Space ID is not path-safe")
+		return errors.New("space ID is not path-safe")
 	}
 	return nil
 }
@@ -170,15 +174,24 @@ func (s *Service) Start(ctx context.Context, r Request) (*Receipt, error) {
 		return nil, err
 	}
 	snap.SourceRevision = DeterministicSourceRevision(snap)
+	snap.SpaceID = r.SpaceID
 	now := time.Now()
 	if s.Now != nil {
 		now = s.Now()
 	}
-	receipt, err := s.Provider.CreateExport(ctx, c, snap, r.IdempotencyKey)
-	if err != nil {
+	reserved := Receipt{ID: exportID(r), ApplicationID: r.ApplicationID, ConnectionID: r.ConnectionID, SpaceID: r.SpaceID, IdempotencyKey: r.IdempotencyKey, SourceRevision: snap.SourceRevision, SchemaIdentity: snap.SchemaIdentity, State: StateCreating, CreatedAt: now, UpdatedAt: now}
+	if err = s.Store.CreateExport(ctx, &reserved); err != nil {
+		if existing, getErr := s.Store.GetExport(ctx, reserved.ID); getErr == nil && existing.IdempotencyKey == r.IdempotencyKey {
+			return existing, nil
+		}
 		return nil, err
 	}
-	receipt.ID = exportID(r)
+	receipt, err := s.Provider.CreateExport(ctx, c, snap, r.IdempotencyKey)
+	if err != nil {
+		_, _ = s.Store.UpdateExport(ctx, reserved.ID, func(dst *Receipt) error { dst.State = StateFailed; return nil })
+		return nil, err
+	}
+	receipt.ID = reserved.ID
 	receipt.ApplicationID = r.ApplicationID
 	receipt.ConnectionID = r.ConnectionID
 	receipt.SpaceID = r.SpaceID
@@ -187,7 +200,7 @@ func (s *Service) Start(ctx context.Context, r Request) (*Receipt, error) {
 	receipt.SchemaIdentity = snap.SchemaIdentity
 	receipt.CreatedAt = now
 	receipt.UpdatedAt = now
-	if err = s.Store.CreateExport(ctx, &receipt); err != nil {
+	if _, err = s.Store.UpdateExport(ctx, reserved.ID, func(dst *Receipt) error { *dst = receipt; return nil }); err != nil {
 		return nil, err
 	}
 	return &receipt, nil
@@ -196,8 +209,11 @@ func (s *Service) Refresh(ctx context.Context, r Request, exportID string) (*Rec
 	if s.Store == nil || s.Provider == nil {
 		return nil, ErrSnapshotReaderUnavailable
 	}
-	if err := r.Validate(); err != nil {
-		return nil, err
+	if strings.TrimSpace(r.ApplicationID) == "" || strings.TrimSpace(r.ConnectionID) == "" || strings.TrimSpace(r.SpaceID) == "" {
+		return nil, errors.New("application, connection, and Space identities are required")
+	}
+	if strings.ContainsAny(r.SpaceID, "/\\") || strings.Contains(r.SpaceID, "..") {
+		return nil, errors.New("space ID is not path-safe")
 	}
 	var old *Receipt
 	var err error
