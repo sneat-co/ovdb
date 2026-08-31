@@ -19,8 +19,11 @@ func RegisterHttpRoutes(handle extension.HTTPHandleFunc) {
 
 	// OpenVaultDB Cloud selected-repository connection and data-free onboarding.
 	handle(http.MethodPost, "/v0/ovdb/github_connection/start", httpPostStartGitHubConnection)
+	handle(http.MethodPost, "/v0/ovdb/github_connection/restart", httpPostStartGitHubConnection)
 	handle(http.MethodPost, "/v0/ovdb/github_connection/complete", httpPostCompleteGitHubConnection)
 	handle(http.MethodPost, "/v0/ovdb/github_connection/status", httpPostRefreshGitHubConnection)
+	handle(http.MethodPost, "/v0/ovdb/github_export/start", httpPostStartGitHubExport)
+	handle(http.MethodPost, "/v0/ovdb/github_export/status", httpPostRefreshGitHubExport)
 
 	// Endpoints for managing the GitHub access grant of a space (space admins only)
 	handle(http.MethodPost, "/v0/ovdb/set_github_grant", httpPostSetGitHubGrant)

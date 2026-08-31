@@ -56,8 +56,11 @@ func mockGitHubService(t *testing.T, service githubConnectionService, serviceErr
 }
 
 func TestCompleteGitHubConnectionRequestValidate(t *testing.T) {
+	if err := (CompleteGitHubConnectionRequest{State: "s", Code: "c"}).Validate(); err != nil {
+		t.Fatalf("code-only callback rejected: %v", err)
+	}
 	valid := CompleteGitHubConnectionRequest{
-		State: "session.nonce", Code: "oauth-code", InstallationID: 42, Owner: "octo", Repository: "vault",
+		State: "session.nonce", Code: "oauth-code",
 	}
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("valid request: %v", err)
@@ -68,11 +71,6 @@ func TestCompleteGitHubConnectionRequestValidate(t *testing.T) {
 	}{
 		{name: "state", mutate: func(r *CompleteGitHubConnectionRequest) { r.State = "" }},
 		{name: "code", mutate: func(r *CompleteGitHubConnectionRequest) { r.Code = " " }},
-		{name: "installation", mutate: func(r *CompleteGitHubConnectionRequest) { r.InstallationID = 0 }},
-		{name: "owner", mutate: func(r *CompleteGitHubConnectionRequest) { r.Owner = "" }},
-		{name: "repository", mutate: func(r *CompleteGitHubConnectionRequest) { r.Repository = "" }},
-		{name: "owner path", mutate: func(r *CompleteGitHubConnectionRequest) { r.Owner = "octo/team" }},
-		{name: "repository path", mutate: func(r *CompleteGitHubConnectionRequest) { r.Repository = "team/vault" }},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -175,7 +173,7 @@ func TestStartGitHubConnection(t *testing.T) {
 
 func TestCompleteGitHubConnection(t *testing.T) {
 	request := CompleteGitHubConnectionRequest{
-		State: "session.nonce", Code: "oauth-code", InstallationID: 42, Owner: "octo", Repository: "vault",
+		State: "session.nonce", Code: "oauth-code",
 	}
 	if _, err := CompleteGitHubConnection(ctxWithUser(adminUserID), CompleteGitHubConnectionRequest{}); err == nil {
 		t.Fatal("expected invalid request error")
@@ -194,7 +192,7 @@ func TestCompleteGitHubConnection(t *testing.T) {
 		t.Fatal("connection response was not returned")
 	}
 	got := service.completeRequest
-	if got.ApplicationID != SneatAppApplicationID || got.UserID != adminUserID || got.State != request.State || got.OAuthCode != request.Code || got.InstallationID != 42 || got.Owner != "octo" || got.Repository != "vault" {
+	if got.ApplicationID != SneatAppApplicationID || got.UserID != adminUserID || got.State != request.State || got.OAuthCode != request.Code {
 		t.Fatalf("unexpected service request: %+v", got)
 	}
 	t.Run("service construction error", func(t *testing.T) {

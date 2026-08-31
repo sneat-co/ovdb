@@ -22,7 +22,7 @@ var (
 )
 
 // ManagedFile is one repository path whose complete contents are owned by the
-// Sneat.app OpenVaultDB Cloud export profile.
+// Sneat.app OpenVaultDB export profile.
 type ManagedFile struct {
 	Path    string
 	Content string

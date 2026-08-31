@@ -49,10 +49,13 @@ func (p *GitHubProvider) RefreshOnboarding(ctx context.Context, request StatusRe
 	}
 	repository, err := inspectRepository(ctx, client, request.Owner, request.Repository)
 	if err != nil {
+		if errors.Is(err, ErrRepositoryMustBePrivate) {
+			return StatusResult{}, fmt.Errorf("%w: %v", ErrRepositoryDisconnected, err)
+		}
 		return StatusResult{}, err
 	}
 	if repository.RepositoryID != request.ExpectedRepositoryID {
-		return StatusResult{}, errors.New("stable repository identity changed after onboarding")
+		return StatusResult{}, fmt.Errorf("%w: stable repository identity changed after onboarding", ErrRepositoryDisconnected)
 	}
 	if repository.DefaultBranch != request.DefaultBranch {
 		return StatusResult{}, errors.New("repository default branch changed after onboarding")

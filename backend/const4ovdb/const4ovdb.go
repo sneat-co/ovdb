@@ -23,9 +23,9 @@ const (
 	ServerGrantID = "server"
 )
 
-// Environment variable names for the OpenVaultDB Cloud GitHub App credentials used by token4ovdb.
+// Environment variable names for the OpenVaultDB GitHub App credentials used by token4ovdb.
 const (
-	// EnvGitHubAppID is the numeric GitHub App ID of the OpenVaultDB Cloud GitHub App.
+	// EnvGitHubAppID is the numeric GitHub App ID of the OpenVaultDB GitHub App.
 	EnvGitHubAppID = "OVDB_GITHUB_APP_ID"
 
 	// EnvGitHubAppPrivateKey is the GitHub App private key,
@@ -33,7 +33,7 @@ const (
 	// single-line env var storage, e.g. GAE app.yaml).
 	EnvGitHubAppPrivateKey = "OVDB_GITHUB_APP_PRIVATE_KEY"
 
-	// EnvGitHubOAuthClientID and EnvGitHubOAuthClientSecret are the OpenVaultDB Cloud GitHub
+	// EnvGitHubOAuthClientID and EnvGitHubOAuthClientSecret are the OpenVaultDB GitHub
 	// App's user-authorization (OAuth) client credentials. They are used ONLY to
 	// verify that a grant caller actually controls the installation they claim —
 	// the anti-confused-deputy check in SetGitHubGrant (Decision 2 of the design

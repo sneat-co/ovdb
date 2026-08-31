@@ -16,6 +16,7 @@ import (
 	"github.com/sneat-co/ovdb/backend/onboarding4ovdb"
 	"github.com/sneat-co/ovdb/backend/token4ovdb"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
+	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 )
 
@@ -28,22 +29,13 @@ type StartGitHubConnectionResponse struct {
 }
 
 type CompleteGitHubConnectionRequest struct {
-	State          string `json:"state"`
-	Code           string `json:"code"`
-	InstallationID int64  `json:"installationId"`
-	Owner          string `json:"owner"`
-	Repository     string `json:"repository"`
+	State string `json:"state"`
+	Code  string `json:"code"`
 }
 
 func (r CompleteGitHubConnectionRequest) Validate() error {
 	if strings.TrimSpace(r.State) == "" || strings.TrimSpace(r.Code) == "" {
 		return errors.New("state and GitHub authorization code are required")
-	}
-	if r.InstallationID <= 0 || strings.TrimSpace(r.Owner) == "" || strings.TrimSpace(r.Repository) == "" {
-		return errors.New("installation id, repository owner, and repository name are required")
-	}
-	if strings.Contains(r.Owner, "/") || strings.Contains(r.Repository, "/") {
-		return errors.New("repository owner and name must be individual path segments")
 	}
 	return nil
 }
@@ -118,8 +110,7 @@ func CompleteGitHubConnection(ctx facade.ContextWithUser, request CompleteGitHub
 	}
 	connection, err := service.Complete(ctx, onboarding4ovdb.CompleteRequest{
 		ApplicationID: SneatAppApplicationID, UserID: userID,
-		State: request.State, OAuthCode: request.Code, InstallationID: request.InstallationID,
-		Owner: request.Owner, Repository: request.Repository,
+		State: request.State, OAuthCode: request.Code,
 	})
 	return GitHubConnectionResponse{Connection: connection}, err
 }
@@ -176,7 +167,15 @@ func defaultGitHubConnectionService(ctx context.Context) (*onboarding4ovdb.Servi
 	if err != nil {
 		return nil, err
 	}
-	return onboarding4ovdb.NewService(store, store, verifier, provider, onboarding4ovdb.InGitDBCLIVersion)
+	service, err := onboarding4ovdb.NewService(store, store, verifier, provider, onboarding4ovdb.InGitDBCLIVersion)
+	if err != nil {
+		return nil, err
+	}
+	service.AuthorizeSpaceAdmin = func(ctx context.Context, spaceID, userID string) error {
+		userCtx := facade.NewContextWithUserID(ctx, userID)
+		return requireSpaceAdmin(userCtx, dto4spaceus.SpaceRequest{SpaceID: coretypes.SpaceID(spaceID)}, userID)
+	}
+	return service, nil
 }
 
 func githubInstallURL(state string) (string, error) {

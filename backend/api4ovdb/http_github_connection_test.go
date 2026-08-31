@@ -43,13 +43,11 @@ func TestHttpPostCompleteGitHubConnection(t *testing.T) {
 		got = request
 		return facade4ovdb.GitHubConnectionResponse{Connection: &connection4ovdb.Connection{ID: "connection-1"}}, nil
 	}
-	request := facade4ovdb.CompleteGitHubConnectionRequest{
-		State: "opaque", Code: "code", InstallationID: 42, Owner: "octo", Repository: "vault",
-	}
+	request := facade4ovdb.CompleteGitHubConnectionRequest{State: "opaque", Code: "code"}
 	body, _ := json.Marshal(request)
 	w := httptest.NewRecorder()
 	httpPostCompleteGitHubConnection(w, httptest.NewRequest(http.MethodPost, "/v0/ovdb/github_connection/complete", bytes.NewReader(body)))
-	if w.Code != http.StatusOK || got.InstallationID != 42 || got.Owner != "octo" || got.Repository != "vault" {
+	if w.Code != http.StatusOK || got.State != "opaque" || got.Code != "code" {
 		t.Fatalf("status=%d request=%+v body=%s", w.Code, got, w.Body.String())
 	}
 }

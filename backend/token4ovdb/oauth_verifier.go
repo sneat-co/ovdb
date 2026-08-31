@@ -27,6 +27,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/sneat-co/ovdb/backend/connection4ovdb"
 	"github.com/sneat-co/ovdb/backend/const4ovdb"
 )
 
@@ -48,6 +49,7 @@ const (
 // claimed installation (or repo) — the confused-deputy attempt SetGitHubGrant must
 // reject. Callers should map this to a forbidden response.
 var ErrInstallationNotControlled = errors.New("authenticated user does not control the claimed GitHub App installation")
+var ErrRepositorySelectionAmbiguous = errors.New("GitHub callback did not resolve exactly one private repository")
 
 // InstallationVerifier proves that the user who authorized via an install-callback
 // OAuth code controls a given installation (and, when asked, a given repo).
@@ -157,6 +159,65 @@ func (v *InstallationVerifier) VerifyUserControlsInstallation(ctx context.Contex
 		}
 	}
 	return nil
+}
+
+// ResolveSinglePrivateRepository exchanges the callback code and resolves the
+// only private repository visible to this GitHub App installation set. Neither
+// the installation nor repository identity is accepted from the browser.
+func (v *InstallationVerifier) ResolveSinglePrivateRepository(ctx context.Context, code string) (connection4ovdb.ResolvedRepository, error) {
+	if strings.TrimSpace(code) == "" {
+		return connection4ovdb.ResolvedRepository{}, errors.New("install authorization code is required")
+	}
+	token, err := v.exchangeCodeForUserToken(ctx, code)
+	if err != nil {
+		return connection4ovdb.ResolvedRepository{}, err
+	}
+	var found []connection4ovdb.ResolvedRepository
+	for page := 1; page <= maxInstallationPages; page++ {
+		var payload struct {
+			Installations []struct {
+				ID int64 `json:"id"`
+			} `json:"installations"`
+		}
+		if err := v.getJSON(ctx, fmt.Sprintf("%s/user/installations?per_page=%d&page=%d", v.apiBaseURL, installationsPerPage, page), token, &payload); err != nil {
+			return connection4ovdb.ResolvedRepository{}, err
+		}
+		if len(payload.Installations) == 0 {
+			break
+		}
+		for _, inst := range payload.Installations {
+			for repoPage := 1; repoPage <= maxInstallationPages; repoPage++ {
+				var repos struct {
+					Repositories []struct {
+						ID      int64  `json:"id"`
+						Name    string `json:"name"`
+						Private bool   `json:"private"`
+						Owner   struct {
+							Login string `json:"login"`
+						} `json:"owner"`
+					} `json:"repositories"`
+				}
+				if err := v.getJSON(ctx, fmt.Sprintf("%s/user/installations/%d/repositories?per_page=%d&page=%d", v.apiBaseURL, inst.ID, installationsPerPage, repoPage), token, &repos); err != nil {
+					return connection4ovdb.ResolvedRepository{}, err
+				}
+				for _, repo := range repos.Repositories {
+					if repo.Private {
+						found = append(found, connection4ovdb.ResolvedRepository{InstallationID: inst.ID, RepositoryID: repo.ID, Owner: repo.Owner.Login, Name: repo.Name})
+					}
+				}
+				if len(repos.Repositories) < installationsPerPage {
+					break
+				}
+			}
+		}
+		if len(payload.Installations) < installationsPerPage {
+			break
+		}
+	}
+	if len(found) != 1 {
+		return connection4ovdb.ResolvedRepository{}, ErrRepositorySelectionAmbiguous
+	}
+	return found[0], nil
 }
 
 // exchangeCodeForUserToken swaps the install-callback code for a user-to-server

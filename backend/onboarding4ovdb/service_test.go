@@ -45,7 +45,7 @@ func TestServiceRejectsMismatchedIdentityWithoutConsumingSession(t *testing.T) {
 	started := startTestSession(t, service)
 	_, err := service.Complete(context.Background(), CompleteRequest{
 		ApplicationID: "sneat.app", UserID: "other-user", State: started.State,
-		OAuthCode: "oauth-code", InstallationID: 42, Owner: "octo", Repository: "vault",
+		OAuthCode: "oauth-code",
 	})
 	if !errors.Is(err, connection4ovdb.ErrSessionIdentity) {
 		t.Fatalf("expected identity mismatch, got %v", err)
@@ -60,13 +60,22 @@ func TestServiceRejectsIncompleteCallbackWithoutConsumingSession(t *testing.T) {
 	started := startTestSession(t, service)
 	_, err := service.Complete(context.Background(), CompleteRequest{
 		ApplicationID: "sneat.app", UserID: "user-1", State: started.State,
-		InstallationID: 42, Owner: "octo", Repository: "vault",
 	})
 	if err == nil {
 		t.Fatal("expected incomplete callback to fail")
 	}
 	if sessions.session.ConsumedAt != nil {
 		t.Fatal("incomplete callback must not consume the retryable connection session")
+	}
+}
+
+func TestServiceCompleteFailsClosedWithoutAdminAuthorizer(t *testing.T) {
+	service, sessions, _ := newTestService(t, new(fakeVerifier), new(fakeOnboarder))
+	service.AuthorizeSpaceAdmin = nil
+	started := startTestSession(t, service)
+	_, err := service.Complete(context.Background(), CompleteRequest{ApplicationID: "sneat.app", UserID: "user-1", State: started.State, OAuthCode: "oauth-code"})
+	if !errors.Is(err, ErrAdminAuthorizationUnavailable) || sessions.session.ConsumedAt == nil {
+		t.Fatalf("missing admin authorization must fail closed after consuming trusted callback: err=%v", err)
 	}
 }
 
@@ -151,12 +160,30 @@ type fakeVerifier struct {
 	calls int
 }
 
-func (v *fakeVerifier) VerifyUserControlsInstallation(_ context.Context, code string, installationID int64, repo string) error {
+type resolvingVerifier struct {
+	resolved     connection4ovdb.ResolvedRepository
+	resolveCalls int
+	verifyCalls  int
+}
+
+func (v *resolvingVerifier) ResolveSinglePrivateRepository(context.Context, string) (connection4ovdb.ResolvedRepository, error) {
+	v.resolveCalls++
+	return v.resolved, nil
+}
+func (v *resolvingVerifier) VerifyUserControlsInstallation(context.Context, string, int64, string) error {
+	v.verifyCalls++
+	return nil
+}
+
+func (v *fakeVerifier) ResolveSinglePrivateRepository(_ context.Context, code string) (connection4ovdb.ResolvedRepository, error) {
 	v.calls++
-	if code != "oauth-code" || installationID != 42 || repo != "octo/vault" {
-		return errors.New("unexpected verification input")
+	if code != "oauth-code" {
+		return connection4ovdb.ResolvedRepository{}, errors.New("unexpected verification input")
 	}
-	return v.err
+	if v.err != nil {
+		return connection4ovdb.ResolvedRepository{}, v.err
+	}
+	return connection4ovdb.ResolvedRepository{InstallationID: 42, RepositoryID: 99, Owner: "octo", Name: "vault"}, nil
 }
 
 type fakeOnboarder struct {
@@ -210,6 +237,7 @@ func newTestService(t *testing.T, verifier *fakeVerifier, provider *fakeOnboarde
 	now := time.Date(2026, 8, 31, 12, 0, 0, 0, time.UTC)
 	service.now = func() time.Time { return now }
 	service.random = bytes.NewReader(bytes.Repeat([]byte{0x5a}, 128))
+	service.AuthorizeSpaceAdmin = func(context.Context, string, string) error { return nil }
 	return service, sessions, connections
 }
 
@@ -291,8 +319,7 @@ func TestServiceCompleteValidationAndProviderErrors(t *testing.T) {
 	invalid := []CompleteRequest{
 		{UserID: "user-1"},
 		{ApplicationID: "sneat.app", UserID: "user-1"},
-		{ApplicationID: "sneat.app", UserID: "user-1", OAuthCode: "code", InstallationID: 1, Owner: "octo/team", Repository: "vault"},
-		{ApplicationID: "sneat.app", UserID: "user-1", OAuthCode: "code", InstallationID: 1, Owner: "octo", Repository: "vault", State: "invalid"},
+		{ApplicationID: "sneat.app", UserID: "user-1", OAuthCode: "code", State: "invalid"},
 	}
 	for _, request := range invalid {
 		if _, err := service.Complete(context.Background(), request); err == nil {
@@ -304,7 +331,6 @@ func TestServiceCompleteValidationAndProviderErrors(t *testing.T) {
 	started := startTestSession(t, service)
 	_, err := service.Complete(context.Background(), CompleteRequest{
 		ApplicationID: "sneat.app", UserID: "user-1", State: started.State, OAuthCode: "oauth-code",
-		InstallationID: 42, Owner: "octo", Repository: "vault",
 	})
 	if err == nil || provider.inspectCalls != 1 || provider.openCalls != 0 {
 		t.Fatalf("repository inspection failure must stop before mutation: err=%v provider=%+v", err, provider)
@@ -323,7 +349,6 @@ func TestServiceRefreshValidationAndProviderError(t *testing.T) {
 	started := startTestSession(t, service)
 	connection, err := service.Complete(context.Background(), CompleteRequest{
 		ApplicationID: "sneat.app", UserID: "user-1", State: started.State, OAuthCode: "oauth-code",
-		InstallationID: 42, Owner: "octo", Repository: "vault",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -347,7 +372,7 @@ func TestServiceStartAndCompletePersistsReceipt(t *testing.T) {
 	}
 
 	connection, err := service.Complete(context.Background(), CompleteRequest{
-		ApplicationID: "sneat.app", UserID: "user-1", State: started.State, OAuthCode: "oauth-code", InstallationID: 42, Owner: "octo", Repository: "vault",
+		ApplicationID: "sneat.app", UserID: "user-1", State: started.State, OAuthCode: "oauth-code",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -362,7 +387,7 @@ func TestServiceStartAndCompletePersistsReceipt(t *testing.T) {
 		t.Fatalf("unexpected connection receipt: %+v", connection)
 	}
 	if _, err = service.Complete(context.Background(), CompleteRequest{
-		ApplicationID: "sneat.app", UserID: "user-1", State: started.State, OAuthCode: "oauth-code", InstallationID: 42, Owner: "octo", Repository: "vault",
+		ApplicationID: "sneat.app", UserID: "user-1", State: started.State, OAuthCode: "oauth-code",
 	}); !errors.Is(err, connection4ovdb.ErrSessionConsumed) {
 		t.Fatalf("replayed callback must fail as consumed, got %v", err)
 	}
@@ -374,10 +399,43 @@ func TestServiceRejectsUnverifiedInstallationBeforeProviderMutation(t *testing.T
 	service, _, connections := newTestService(t, verifier, provider)
 	started := startTestSession(t, service)
 	_, err := service.Complete(context.Background(), CompleteRequest{
-		ApplicationID: "sneat.app", UserID: "user-1", State: started.State, OAuthCode: "oauth-code", InstallationID: 42, Owner: "octo", Repository: "vault",
+		ApplicationID: "sneat.app", UserID: "user-1", State: started.State, OAuthCode: "oauth-code",
 	})
 	if err == nil || provider.inspectCalls != 0 || provider.openCalls != 0 || len(connections.puts) != 0 {
 		t.Fatalf("unverified installation must be side-effect free: err=%v provider=%+v puts=%d", err, provider, len(connections.puts))
+	}
+}
+
+func TestServiceResolverIsSoleCallbackProofAndAdminIsRechecked(t *testing.T) {
+	verifier := &resolvingVerifier{resolved: connection4ovdb.ResolvedRepository{InstallationID: 42, RepositoryID: 99, Owner: "octo", Name: "vault"}}
+	provider := new(fakeOnboarder)
+	service, _, _ := newTestService(t, &fakeVerifier{}, provider)
+	service.verifier = verifier
+	adminCalls := 0
+	service.AuthorizeSpaceAdmin = func(context.Context, string, string) error { adminCalls++; return nil }
+	started := startTestSession(t, service)
+	if _, err := service.Complete(context.Background(), CompleteRequest{ApplicationID: "sneat.app", UserID: "user-1", State: started.State, OAuthCode: "oauth-code"}); err != nil {
+		t.Fatal(err)
+	}
+	if verifier.resolveCalls != 1 || verifier.verifyCalls != 0 || adminCalls != 1 || provider.openCalls != 1 {
+		t.Fatalf("callback proof/admin sequence wrong: resolve=%d verify=%d admin=%d open=%d", verifier.resolveCalls, verifier.verifyCalls, adminCalls, provider.openCalls)
+	}
+}
+
+func TestServiceRefreshPersistsDisconnectedRepository(t *testing.T) {
+	provider := &fakeOnboarder{statusErr: ErrRepositoryDisconnected}
+	service, _, connections := newTestService(t, new(fakeVerifier), provider)
+	started := startTestSession(t, service)
+	connection, err := service.Complete(context.Background(), CompleteRequest{ApplicationID: "sneat.app", UserID: "user-1", State: started.State, OAuthCode: "oauth-code"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refreshed, err := service.Refresh(context.Background(), RefreshRequest{ApplicationID: "sneat.app", SpaceID: "space-1", ConnectionID: connection.ID})
+	if !errors.Is(err, ErrRepositoryDisconnected) || refreshed == nil || refreshed.Onboarding.State != connection4ovdb.OnboardingDisconnected {
+		t.Fatalf("disconnected state not persisted: connection=%+v err=%v", refreshed, err)
+	}
+	if len(connections.puts) < 3 {
+		t.Fatalf("expected durable disconnected update: %d writes", len(connections.puts))
 	}
 }
 
@@ -387,7 +445,6 @@ func TestServiceReusesRepositoryConnectionForSecondSpace(t *testing.T) {
 	first := startTestSession(t, service)
 	connection, err := service.Complete(context.Background(), CompleteRequest{
 		ApplicationID: "sneat.app", UserID: "user-1", State: first.State, OAuthCode: "oauth-code",
-		InstallationID: 42, Owner: "octo", Repository: "vault",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -398,7 +455,6 @@ func TestServiceReusesRepositoryConnectionForSecondSpace(t *testing.T) {
 	}
 	reused, err := service.Complete(context.Background(), CompleteRequest{
 		ApplicationID: "sneat.app", UserID: "user-1", State: second.State, OAuthCode: "oauth-code",
-		InstallationID: 42, Owner: "octo", Repository: "vault",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -419,7 +475,7 @@ func TestServicePersistsFailedStateAfterProviderFailure(t *testing.T) {
 	service, _, connections := newTestService(t, new(fakeVerifier), provider)
 	started := startTestSession(t, service)
 	connection, err := service.Complete(context.Background(), CompleteRequest{
-		ApplicationID: "sneat.app", UserID: "user-1", State: started.State, OAuthCode: "oauth-code", InstallationID: 42, Owner: "octo", Repository: "vault",
+		ApplicationID: "sneat.app", UserID: "user-1", State: started.State, OAuthCode: "oauth-code",
 	})
 	if !errors.Is(err, ErrDefaultBranchMoved) {
 		t.Fatalf("expected provider error, got %v", err)
@@ -435,7 +491,6 @@ func TestServiceRetriesFailedOnboardingWithoutCreatingSecondConnection(t *testin
 	first := startTestSession(t, service)
 	failed, err := service.Complete(context.Background(), CompleteRequest{
 		ApplicationID: "sneat.app", UserID: "user-1", State: first.State, OAuthCode: "oauth-code",
-		InstallationID: 42, Owner: "octo", Repository: "vault",
 	})
 	if err == nil || failed == nil || failed.Onboarding.State != connection4ovdb.OnboardingFailed {
 		t.Fatalf("first onboarding did not fail durably: connection=%+v err=%v", failed, err)
@@ -444,7 +499,6 @@ func TestServiceRetriesFailedOnboardingWithoutCreatingSecondConnection(t *testin
 	second := startTestSession(t, service)
 	retried, err := service.Complete(context.Background(), CompleteRequest{
 		ApplicationID: "sneat.app", UserID: "user-1", State: second.State, OAuthCode: "oauth-code",
-		InstallationID: 42, Owner: "octo", Repository: "vault",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -460,7 +514,6 @@ func TestServiceRefreshRecoversAndPersistsPullRequestReceipt(t *testing.T) {
 	started := startTestSession(t, service)
 	_, err := service.Complete(context.Background(), CompleteRequest{
 		ApplicationID: "sneat.app", UserID: "user-1", State: started.State, OAuthCode: "oauth-code",
-		InstallationID: 42, Owner: "octo", Repository: "vault",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -494,7 +547,6 @@ func TestServiceRefreshRejectsConnectionFromAnotherSpaceBeforeProviderRead(t *te
 	started := startTestSession(t, service)
 	connection, err := service.Complete(context.Background(), CompleteRequest{
 		ApplicationID: "sneat.app", UserID: "user-1", State: started.State, OAuthCode: "oauth-code",
-		InstallationID: 42, Owner: "octo", Repository: "vault",
 	})
 	if err != nil {
 		t.Fatal(err)

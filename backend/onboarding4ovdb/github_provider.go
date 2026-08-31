@@ -17,11 +17,12 @@ var connectionIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`
 var (
 	ErrRepositoryMustBePrivate = errors.New("repository must be private")
 	ErrRepositoryIsEmpty       = errors.New("repository has no default-branch commit")
+	ErrRepositoryDisconnected  = errors.New("repository identity or visibility changed")
 	ErrDefaultBranchMoved      = errors.New("repository default branch moved during onboarding")
 	ErrOnboardingBranchExists  = errors.New("onboarding branch already exists")
 )
 
-// ManagedPathConflictError reports a repository path that OpenVaultDB Cloud
+// ManagedPathConflictError reports a repository path that OpenVaultDB
 // owns but whose existing bytes differ from the reviewed profile.
 type ManagedPathConflictError struct{ Path string }
 
@@ -269,7 +270,7 @@ func createOnboardingPullRequest(ctx context.Context, client *github.Client, own
 		Title: github.Ptr("Onboard OpenVaultDB repository validation"),
 		Head:  github.Ptr(branch),
 		Base:  github.Ptr(defaultBranch),
-		Body:  github.Ptr("Installs the data-free InGitDB repository profile and validation workflow for OpenVaultDB Cloud exports. This pull request contains no Sneat.app Space data."),
+		Body:  github.Ptr("Installs the data-free InGitDB repository profile and validation workflow for OpenVaultDB exports. This pull request contains no Sneat.app Space data."),
 		Draft: github.Ptr(false),
 	})
 	return pullRequest, err
