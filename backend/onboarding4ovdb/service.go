@@ -23,6 +23,9 @@ const defaultSessionTTL = 10 * time.Minute
 type InstallationVerifier interface {
 	VerifyUserControlsInstallation(ctx context.Context, code string, installationID int64, repo string) error
 }
+type RepositoryResolver interface {
+	ResolveSinglePrivateRepository(context.Context, string) (connection4ovdb.ResolvedRepository, error)
+}
 
 type RepositoryOnboarder interface {
 	InspectRepository(ctx context.Context, installationID int64, owner, repository string) (RepositoryReceipt, error)
@@ -115,8 +118,8 @@ func (s *Service) Complete(ctx context.Context, request CompleteRequest) (*conne
 	if strings.TrimSpace(request.ApplicationID) == "" || strings.TrimSpace(request.UserID) == "" {
 		return nil, errors.New("authenticated application and user identities are required")
 	}
-	if request.InstallationID <= 0 || strings.TrimSpace(request.Owner) == "" || strings.TrimSpace(request.Repository) == "" || strings.TrimSpace(request.OAuthCode) == "" {
-		return nil, errors.New("OAuth code, installation, owner, and repository are required")
+	if strings.TrimSpace(request.OAuthCode) == "" {
+		return nil, errors.New("OAuth code is required")
 	}
 	if strings.Contains(request.Owner, "/") || strings.Contains(request.Repository, "/") {
 		return nil, errors.New("repository owner and name must be individual path segments")
@@ -133,6 +136,16 @@ func (s *Service) Complete(ctx context.Context, request CompleteRequest) (*conne
 	}
 	if err = session.Validate(); err != nil {
 		return nil, fmt.Errorf("stored connection session is invalid: %w", err)
+	}
+	if resolver, ok := s.verifier.(RepositoryResolver); ok {
+		resolved, resolveErr := resolver.ResolveSinglePrivateRepository(ctx, request.OAuthCode)
+		if resolveErr != nil {
+			return nil, fmt.Errorf("resolve callback repository: %w", resolveErr)
+		}
+		request.InstallationID, request.Owner, request.Repository = resolved.InstallationID, resolved.Owner, resolved.Name
+	}
+	if request.InstallationID <= 0 || strings.TrimSpace(request.Owner) == "" || strings.TrimSpace(request.Repository) == "" {
+		return nil, errors.New("resolved installation and repository are required")
 	}
 	fullName := request.Owner + "/" + request.Repository
 	if err = s.verifier.VerifyUserControlsInstallation(ctx, request.OAuthCode, request.InstallationID, fullName); err != nil {

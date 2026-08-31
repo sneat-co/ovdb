@@ -134,7 +134,7 @@ func newFakeGitHubServer(t *testing.T, fg fakeGitHub) *httptest.Server {
 		}
 		parts := make([]string, len(chunk))
 		for i, name := range chunk {
-			parts[i] = fmt.Sprintf(`{"full_name":%q}`, name)
+			parts[i] = fmt.Sprintf(`{"full_name":%q,"id":1,"name":"data","private":true,"owner":{"login":"octocat"}}`, name)
 		}
 		_, _ = fmt.Fprintf(w, `{"total_count":%d,"repositories":[%s]}`, len(fg.repos), strings.Join(parts, ","))
 	})
@@ -142,6 +142,28 @@ func newFakeGitHubServer(t *testing.T, fg fakeGitHub) *httptest.Server {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+func TestResolveSinglePrivateRepository(t *testing.T) {
+	srv := newFakeGitHubServer(t, fakeGitHub{code: "good-code", token: "user-token", installIDs: []int64{42}, repos: []string{"octocat/data"}})
+	v := newTestVerifier(t, srv)
+	got, err := v.ResolveSinglePrivateRepository(context.Background(), "good-code")
+	if err != nil || got.InstallationID != 42 || got.Owner != "octocat" || got.Name != "data" {
+		t.Fatalf("resolved=%+v err=%v", got, err)
+	}
+}
+func TestResolveSinglePrivateRepositoryRejectsZeroOrMultiple(t *testing.T) {
+	v, _ := NewInstallationVerifier("id", "secret")
+	if _, err := v.ResolveSinglePrivateRepository(context.Background(), ""); err == nil {
+		t.Fatal("expected empty code error")
+	}
+	for _, repos := range [][]string{nil, {"octocat/a", "octocat/b"}} {
+		srv := newFakeGitHubServer(t, fakeGitHub{code: "good-code", token: "user-token", installIDs: []int64{42}, repos: repos})
+		v := newTestVerifier(t, srv)
+		if _, err := v.ResolveSinglePrivateRepository(context.Background(), "good-code"); !errors.Is(err, ErrRepositorySelectionAmbiguous) {
+			t.Fatalf("repos=%v err=%v", repos, err)
+		}
+	}
 }
 
 func pageParam(r *http.Request) int {

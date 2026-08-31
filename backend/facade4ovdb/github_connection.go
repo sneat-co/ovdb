@@ -30,20 +30,22 @@ type StartGitHubConnectionResponse struct {
 type CompleteGitHubConnectionRequest struct {
 	State          string `json:"state"`
 	Code           string `json:"code"`
-	InstallationID int64  `json:"installationId"`
-	Owner          string `json:"owner"`
-	Repository     string `json:"repository"`
+	InstallationID int64  `json:"-"`
+	Owner          string `json:"-"`
+	Repository     string `json:"-"`
 }
 
 func (r CompleteGitHubConnectionRequest) Validate() error {
 	if strings.TrimSpace(r.State) == "" || strings.TrimSpace(r.Code) == "" {
 		return errors.New("state and GitHub authorization code are required")
 	}
-	if r.InstallationID <= 0 || strings.TrimSpace(r.Owner) == "" || strings.TrimSpace(r.Repository) == "" {
-		return errors.New("installation id, repository owner, and repository name are required")
-	}
-	if strings.Contains(r.Owner, "/") || strings.Contains(r.Repository, "/") {
-		return errors.New("repository owner and name must be individual path segments")
+	if r.InstallationID != 0 || r.Owner != "" || r.Repository != "" {
+		if r.InstallationID <= 0 || strings.TrimSpace(r.Owner) == "" || strings.TrimSpace(r.Repository) == "" {
+			return errors.New("legacy repository selection is incomplete")
+		}
+		if strings.Contains(r.Owner, "/") || strings.Contains(r.Repository, "/") {
+			return errors.New("repository owner and name must be individual path segments")
+		}
 	}
 	return nil
 }
@@ -118,8 +120,7 @@ func CompleteGitHubConnection(ctx facade.ContextWithUser, request CompleteGitHub
 	}
 	connection, err := service.Complete(ctx, onboarding4ovdb.CompleteRequest{
 		ApplicationID: SneatAppApplicationID, UserID: userID,
-		State: request.State, OAuthCode: request.Code, InstallationID: request.InstallationID,
-		Owner: request.Owner, Repository: request.Repository,
+		State: request.State, OAuthCode: request.Code, InstallationID: request.InstallationID, Owner: request.Owner, Repository: request.Repository,
 	})
 	return GitHubConnectionResponse{Connection: connection}, err
 }

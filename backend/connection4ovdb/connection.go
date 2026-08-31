@@ -13,6 +13,13 @@ import (
 	"time"
 )
 
+type ResolvedRepository struct {
+	InstallationID int64
+	RepositoryID   int64
+	Owner          string
+	Name           string
+}
+
 // OnboardingState describes progress of the data-free repository setup.
 type OnboardingState string
 

@@ -49,7 +49,7 @@ func TestHttpPostCompleteGitHubConnection(t *testing.T) {
 	body, _ := json.Marshal(request)
 	w := httptest.NewRecorder()
 	httpPostCompleteGitHubConnection(w, httptest.NewRequest(http.MethodPost, "/v0/ovdb/github_connection/complete", bytes.NewReader(body)))
-	if w.Code != http.StatusOK || got.InstallationID != 42 || got.Owner != "octo" || got.Repository != "vault" {
+	if w.Code != http.StatusOK || got.InstallationID != 0 || got.Owner != "" || got.Repository != "" {
 		t.Fatalf("status=%d request=%+v body=%s", w.Code, got, w.Body.String())
 	}
 }

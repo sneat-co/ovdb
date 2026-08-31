@@ -56,6 +56,9 @@ func mockGitHubService(t *testing.T, service githubConnectionService, serviceErr
 }
 
 func TestCompleteGitHubConnectionRequestValidate(t *testing.T) {
+	if err := (CompleteGitHubConnectionRequest{State: "s", Code: "c"}).Validate(); err != nil {
+		t.Fatalf("code-only callback rejected: %v", err)
+	}
 	valid := CompleteGitHubConnectionRequest{
 		State: "session.nonce", Code: "oauth-code", InstallationID: 42, Owner: "octo", Repository: "vault",
 	}
