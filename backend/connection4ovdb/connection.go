@@ -19,6 +19,8 @@ type OnboardingState string
 const (
 	OnboardingPending        OnboardingState = "pending"
 	OnboardingPROpen         OnboardingState = "pr_open"
+	OnboardingValidating     OnboardingState = "validating"
+	OnboardingReadyToMerge   OnboardingState = "ready_to_merge"
 	OnboardingReady          OnboardingState = "ready"
 	OnboardingChecksFailed   OnboardingState = "checks_failed"
 	OnboardingClosedUnmerged OnboardingState = "closed_unmerged"
@@ -30,41 +32,49 @@ const (
 type CheckConclusion string
 
 const (
-	CheckSuccess   CheckConclusion = "success"
-	CheckFailure   CheckConclusion = "failure"
-	CheckNeutral   CheckConclusion = "neutral"
-	CheckCancelled CheckConclusion = "cancelled"
-	CheckTimedOut  CheckConclusion = "timed_out"
+	CheckSuccess        CheckConclusion = "success"
+	CheckFailure        CheckConclusion = "failure"
+	CheckNeutral        CheckConclusion = "neutral"
+	CheckCancelled      CheckConclusion = "cancelled"
+	CheckTimedOut       CheckConclusion = "timed_out"
+	CheckSkipped        CheckConclusion = "skipped"
+	CheckStale          CheckConclusion = "stale"
+	CheckActionRequired CheckConclusion = "action_required"
 )
 
 // Connection is durable control metadata for one provider repository. SpaceIDs
 // permits multiple Spaces to share one repository and branch.
 type Connection struct {
-	ID             string     `json:"id" firestore:"id"`
-	ApplicationID  string     `json:"applicationId" firestore:"applicationId"`
-	InstallationID int64      `json:"installationId" firestore:"installationId"`
-	RepositoryID   int64      `json:"repositoryId" firestore:"repositoryId"`
-	Owner          string     `json:"owner" firestore:"owner"`
-	Name           string     `json:"name" firestore:"name"`
-	Branch         string     `json:"branch" firestore:"branch"`
-	SpaceIDs       []string   `json:"spaceIds" firestore:"spaceIds"`
-	Onboarding     Onboarding `json:"onboarding" firestore:"onboarding"`
-	CreatedAt      time.Time  `json:"createdAt" firestore:"createdAt"`
-	UpdatedAt      time.Time  `json:"updatedAt" firestore:"updatedAt"`
+	ID              string     `json:"id" firestore:"id"`
+	ApplicationID   string     `json:"applicationId" firestore:"applicationId"`
+	CreatedByUserID string     `json:"createdByUserId" firestore:"createdByUserId"`
+	InstallationID  int64      `json:"installationId" firestore:"installationId"`
+	RepositoryID    int64      `json:"repositoryId" firestore:"repositoryId"`
+	Owner           string     `json:"owner" firestore:"owner"`
+	Name            string     `json:"name" firestore:"name"`
+	Branch          string     `json:"branch" firestore:"branch"`
+	SpaceIDs        []string   `json:"spaceIds" firestore:"spaceIds"`
+	Onboarding      Onboarding `json:"onboarding" firestore:"onboarding"`
+	CreatedAt       time.Time  `json:"createdAt" firestore:"createdAt"`
+	UpdatedAt       time.Time  `json:"updatedAt" firestore:"updatedAt"`
 }
 
 // Onboarding records only the repository/PR/check receipt needed to gate a
 // later export. It deliberately has no snapshot or credential field.
 type Onboarding struct {
-	State           OnboardingState `json:"state" firestore:"state"`
-	BaseHeadSHA     string          `json:"baseHeadSha,omitempty" firestore:"baseHeadSha,omitempty"`
-	PRNumber        int             `json:"prNumber,omitempty" firestore:"prNumber,omitempty"`
-	PRURL           string          `json:"prUrl,omitempty" firestore:"prUrl,omitempty"`
-	PRHeadSHA       string          `json:"prHeadSha,omitempty" firestore:"prHeadSha,omitempty"`
-	CheckConclusion CheckConclusion `json:"checkConclusion,omitempty" firestore:"checkConclusion,omitempty"`
-	CheckedHeadSHA  string          `json:"checkedHeadSha,omitempty" firestore:"checkedHeadSha,omitempty"`
-	StartedAt       time.Time       `json:"startedAt,omitempty" firestore:"startedAt,omitempty"`
-	CompletedAt     time.Time       `json:"completedAt,omitempty" firestore:"completedAt,omitempty"`
+	State              OnboardingState `json:"state" firestore:"state"`
+	ProfilePreexisting bool            `json:"profilePreexisting,omitempty" firestore:"profilePreexisting,omitempty"`
+	BaseHeadSHA        string          `json:"baseHeadSha,omitempty" firestore:"baseHeadSha,omitempty"`
+	PRNumber           int             `json:"prNumber,omitempty" firestore:"prNumber,omitempty"`
+	PRURL              string          `json:"prUrl,omitempty" firestore:"prUrl,omitempty"`
+	PRBranch           string          `json:"prBranch,omitempty" firestore:"prBranch,omitempty"`
+	PRHeadSHA          string          `json:"prHeadSha,omitempty" firestore:"prHeadSha,omitempty"`
+	MergeCommitSHA     string          `json:"mergeCommitSha,omitempty" firestore:"mergeCommitSha,omitempty"`
+	DefaultHeadSHA     string          `json:"defaultHeadSha,omitempty" firestore:"defaultHeadSha,omitempty"`
+	CheckConclusion    CheckConclusion `json:"checkConclusion,omitempty" firestore:"checkConclusion,omitempty"`
+	CheckedHeadSHA     string          `json:"checkedHeadSha,omitempty" firestore:"checkedHeadSha,omitempty"`
+	StartedAt          time.Time       `json:"startedAt,omitempty" firestore:"startedAt,omitempty"`
+	CompletedAt        time.Time       `json:"completedAt,omitempty" firestore:"completedAt,omitempty"`
 }
 
 // Validate checks control metadata and the invariant that a ready check is
@@ -75,6 +85,9 @@ func (c Connection) Validate() error {
 	}
 	if strings.TrimSpace(c.ApplicationID) == "" {
 		return errors.New("application id is required")
+	}
+	if strings.TrimSpace(c.CreatedByUserID) == "" {
+		return errors.New("creating user id is required")
 	}
 	if c.InstallationID <= 0 {
 		return errors.New("installation id must be positive")
@@ -99,16 +112,27 @@ func (c Connection) Validate() error {
 
 func (o Onboarding) Validate() error {
 	switch o.State {
-	case OnboardingPending, OnboardingPROpen, OnboardingReady, OnboardingChecksFailed, OnboardingClosedUnmerged, OnboardingFailed:
+	case OnboardingPending, OnboardingPROpen, OnboardingValidating, OnboardingReadyToMerge, OnboardingReady, OnboardingChecksFailed, OnboardingClosedUnmerged, OnboardingFailed:
 	default:
 		return fmt.Errorf("invalid onboarding state %q", o.State)
 	}
-	if o.State == OnboardingReady {
+	if o.State == OnboardingReadyToMerge {
 		if o.PRHeadSHA == "" || o.CheckedHeadSHA == "" || o.PRHeadSHA != o.CheckedHeadSHA {
-			return errors.New("ready onboarding must check its exact PR head")
+			return errors.New("ready-to-merge onboarding must check its exact PR head")
 		}
 		if o.CheckConclusion != CheckSuccess {
-			return errors.New("ready onboarding requires a successful check")
+			return errors.New("ready-to-merge onboarding requires a successful check")
+		}
+	}
+	if o.State == OnboardingReady {
+		if !o.ProfilePreexisting && (o.PRHeadSHA == "" || o.MergeCommitSHA == "") {
+			return errors.New("ready onboarding must record pull-request and merge commits")
+		}
+		if o.DefaultHeadSHA == "" || o.CheckedHeadSHA == "" || o.DefaultHeadSHA != o.CheckedHeadSHA {
+			return errors.New("ready onboarding must check the exact current default-branch head")
+		}
+		if o.CheckConclusion != CheckSuccess {
+			return errors.New("ready onboarding requires a successful default-branch check")
 		}
 	}
 	return nil

@@ -24,8 +24,8 @@ github.com/google/go-querystring v1.2.0 h1:yhqkPbu2/OH+V9BfpCVPZkNmUXhb2gBxJArfh
 github.com/google/go-querystring v1.2.0/go.mod h1:8IFJqpSRITyJ8QhQ13bmbeMBDfmeEJZD5A0egEOmkqU=
 github.com/ingitdb/dalgo2ingitdb4github v0.2.8 h1:48qTUCWgcTU/BETflpxhMKWasBeNUNtRMrkKnSMe+V0=
 github.com/ingitdb/dalgo2ingitdb4github v0.2.8/go.mod h1:I0N3VE3FVCiJTJScc1kCSoKMYKMrfU/I0Pqf6EO0piU=
-github.com/ingitdb/ingitdb-go/ingitdb v0.5.2 h1:ukWmulKRz22SW3iO0xReAqv13WI0x1aGENdd9PqwY/g=
-github.com/ingitdb/ingitdb-go/ingitdb v0.5.2/go.mod h1:790hFdzCQlomKtLS/gdrLHplqW4z6FBKX17zI3hPAG4=
+github.com/ingitdb/ingitdb-go/ingitdb v0.6.0 h1:TzPGAMH2KM6ThgoZBV6dqnT02MVN5fd5et9aB5iI4SY=
+github.com/ingitdb/ingitdb-go/ingitdb v0.6.0/go.mod h1:p0dD9yIhTKG86CedtvJCoasv4Nf4AKei9KQUy45agdI=
 github.com/ingr-io/ingr-go v0.0.2 h1:2AfFllqzCe2dCNtxIUo306oYzaZr//YzrVOHd0C73nI=
 github.com/ingr-io/ingr-go v0.0.2/go.mod h1:gb/dGW0qXziCq9iAIgk0yITyWY013w2bhdYiXO0RLuY=
 github.com/kr/pretty v0.3.1 h1:flRD4NNwYAUpkphVc1HcthR4KEIFJ65n8Mw5qdRn3LE=

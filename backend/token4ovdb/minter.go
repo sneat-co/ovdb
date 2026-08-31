@@ -22,6 +22,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -64,13 +65,44 @@ type Minter struct {
 	now        func() time.Time
 
 	mu    sync.Mutex
-	cache map[int64]cachedInstallationToken
+	cache map[installationTokenCacheKey]cachedInstallationToken
+}
+
+type installationTokenCacheKey struct {
+	installationID int64
+	repo           string
+	permissions    string
 }
 
 type cachedInstallationToken struct {
 	token     string
-	repo      string // the single repo the token was down-scoped to
 	expiresAt time.Time
+}
+
+// InstallationPermissions is the exact permission set requested for one
+// short-lived GitHub App installation token. It is part of the in-memory cache
+// key so a broader onboarding token can never satisfy a narrower export token
+// request (or vice versa).
+type InstallationPermissions map[string]string
+
+var ContentsWritePermissions = InstallationPermissions{"contents": "write"}
+
+var RepositoryInspectionPermissions = InstallationPermissions{
+	"contents": "read",
+	"metadata": "read",
+}
+
+var OnboardingPermissions = InstallationPermissions{
+	"contents":      "write",
+	"pull_requests": "write",
+	"workflows":     "write",
+}
+
+var OnboardingStatusPermissions = InstallationPermissions{
+	"checks":        "read",
+	"contents":      "read",
+	"metadata":      "read",
+	"pull_requests": "read",
 }
 
 // MinterOption customizes a Minter (mostly for tests).
@@ -124,7 +156,7 @@ func NewMinter(appID string, privateKeyPEM []byte, options ...MinterOption) (*Mi
 		apiBaseURL: DefaultGitHubAPIBaseURL,
 		httpClient: http.DefaultClient,
 		now:        time.Now,
-		cache:      make(map[int64]cachedInstallationToken),
+		cache:      make(map[installationTokenCacheKey]cachedInstallationToken),
 	}
 	for _, o := range options {
 		o(m)
@@ -195,7 +227,7 @@ func (e *InstallationTokenError) Error() string {
 		e.StatusCode, e.InstallationID, e.Body)
 }
 
-// IsGrantRevoked reports whether the status means Sneat's access is
+// IsGrantRevoked reports whether the status means the Sneat platform's access is
 // authoritatively gone and the grant should be marked broken: 401 Unauthorized
 // (app JWT / installation rejected), 403 Forbidden (installation suspended), or
 // 404 Not Found (installation deleted or the repo removed from it). Other codes
@@ -214,6 +246,13 @@ func (e *InstallationTokenError) IsGrantRevoked() bool {
 // Tokens are cached in memory, keyed by installationID, and refreshed when
 // less than tokenRefreshMargin remains to expiry.
 func (m *Minter) InstallationToken(ctx context.Context, installationID int64, repo string) (string, error) {
+	return m.InstallationTokenForPermissions(ctx, installationID, repo, ContentsWritePermissions)
+}
+
+// InstallationTokenForPermissions returns an installation access token scoped
+// to one repository and the exact requested permission set. Tokens are cached
+// in memory only and the permission fingerprint is part of the cache key.
+func (m *Minter) InstallationTokenForPermissions(ctx context.Context, installationID int64, repo string, permissions InstallationPermissions) (string, error) {
 	if installationID <= 0 {
 		return "", fmt.Errorf("installationID must be a positive integer, got: %d", installationID)
 	}
@@ -221,11 +260,20 @@ func (m *Minter) InstallationToken(ctx context.Context, installationID int64, re
 	if !found || owner == "" || name == "" {
 		return "", fmt.Errorf(`repo must be in "owner/name" format, got: %q`, repo)
 	}
+	permissionsKey, err := validateAndFingerprintPermissions(permissions)
+	if err != nil {
+		return "", err
+	}
+	cacheKey := installationTokenCacheKey{
+		installationID: installationID,
+		repo:           strings.ToLower(repo),
+		permissions:    permissionsKey,
+	}
 
 	m.mu.Lock()
-	cached, ok := m.cache[installationID]
+	cached, ok := m.cache[cacheKey]
 	m.mu.Unlock()
-	if ok && cached.repo == repo && m.now().Add(tokenRefreshMargin).Before(cached.expiresAt) {
+	if ok && m.now().Add(tokenRefreshMargin).Before(cached.expiresAt) {
 		return cached.token, nil
 	}
 
@@ -236,7 +284,7 @@ func (m *Minter) InstallationToken(ctx context.Context, installationID int64, re
 
 	body, err := json.Marshal(installationTokenRequest{
 		Repositories: []string{name},
-		Permissions:  map[string]string{"contents": "write"},
+		Permissions:  clonePermissions(permissions),
 	})
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal installation token request: %w", err)
@@ -283,11 +331,50 @@ func (m *Minter) InstallationToken(ctx context.Context, installationID int64, re
 	}
 
 	m.mu.Lock()
-	m.cache[installationID] = cachedInstallationToken{
+	m.cache[cacheKey] = cachedInstallationToken{
 		token:     tokenResponse.Token,
-		repo:      repo,
 		expiresAt: tokenResponse.ExpiresAt,
 	}
 	m.mu.Unlock()
 	return tokenResponse.Token, nil
+}
+
+func validateAndFingerprintPermissions(permissions InstallationPermissions) (string, error) {
+	if len(permissions) == 0 {
+		return "", errors.New("at least one installation permission is required")
+	}
+	keys := make([]string, 0, len(permissions))
+	for rawName, rawLevel := range permissions {
+		name := strings.TrimSpace(rawName)
+		level := strings.TrimSpace(rawLevel)
+		if name == "" {
+			return "", errors.New("installation permission name is required")
+		}
+		if name != rawName || level != rawLevel {
+			return "", fmt.Errorf("installation permission %q must not contain surrounding whitespace", rawName)
+		}
+		switch level {
+		case "read", "write":
+		default:
+			return "", fmt.Errorf("invalid level %q for installation permission %q", level, name)
+		}
+		keys = append(keys, name)
+	}
+	sort.Strings(keys)
+	var fingerprint strings.Builder
+	for _, name := range keys {
+		fingerprint.WriteString(name)
+		fingerprint.WriteByte('=')
+		fingerprint.WriteString(permissions[name])
+		fingerprint.WriteByte(';')
+	}
+	return fingerprint.String(), nil
+}
+
+func clonePermissions(permissions InstallationPermissions) map[string]string {
+	cloned := make(map[string]string, len(permissions))
+	for name, level := range permissions {
+		cloned[name] = level
+	}
+	return cloned
 }
