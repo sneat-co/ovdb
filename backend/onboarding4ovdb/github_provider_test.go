@@ -20,6 +20,175 @@ type recordingMinter struct {
 	permissions token4ovdb.InstallationPermissions
 }
 
+func TestGitHubProviderValidation(t *testing.T) {
+	if _, err := NewGitHubProvider(nil, nil, ""); err == nil {
+		t.Fatal("expected nil installation token minter to fail")
+	}
+	if got := (&ManagedPathConflictError{Path: ".ingitdb/settings.yaml"}).Error(); !strings.Contains(got, ".ingitdb/settings.yaml") {
+		t.Fatalf("conflict error does not identify path: %q", got)
+	}
+	provider, err := NewGitHubProvider(new(recordingMinter), nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = provider.InspectRepository(context.Background(), 0, "octo", "vault"); err == nil {
+		t.Fatal("expected invalid repository inspection request to fail")
+	}
+	branch, err := OnboardingBranch("Conn-1")
+	if err != nil || branch != "openvaultdb/onboard-conn-1" {
+		t.Fatalf("unexpected onboarding branch %q: %v", branch, err)
+	}
+	if _, err = OnboardingBranch("invalid/connection"); err == nil {
+		t.Fatal("expected unsafe connection id to fail")
+	}
+	valid := OpenRequest{
+		ConnectionID: "conn-1", Branch: "openvaultdb/onboard-conn-1", InstallationID: 42,
+		Owner: "octo", Repository: "vault", InGitDBCLIVersion: InGitDBCLIVersion,
+	}
+	if err = valid.validate(); err != nil {
+		t.Fatalf("valid open request: %v", err)
+	}
+	tests := []struct {
+		name   string
+		mutate func(*OpenRequest)
+	}{
+		{name: "connection", mutate: func(r *OpenRequest) { r.ConnectionID = "bad/id" }},
+		{name: "installation", mutate: func(r *OpenRequest) { r.InstallationID = 0 }},
+		{name: "branch", mutate: func(r *OpenRequest) { r.Branch = "other" }},
+		{name: "owner", mutate: func(r *OpenRequest) { r.Owner = "" }},
+		{name: "owner path", mutate: func(r *OpenRequest) { r.Owner = "octo/team" }},
+		{name: "repository", mutate: func(r *OpenRequest) { r.Repository = "" }},
+		{name: "repository path", mutate: func(r *OpenRequest) { r.Repository = "team/vault" }},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			request := valid
+			test.mutate(&request)
+			if err := request.validate(); err == nil {
+				t.Fatal("expected validation error")
+			}
+		})
+	}
+}
+
+func TestStatusRequestValidation(t *testing.T) {
+	valid := StatusRequest{
+		InstallationID: 42, Owner: "octo", Repository: "vault", ExpectedRepositoryID: 99,
+		DefaultBranch: "main", Branch: "openvaultdb/onboard-conn-1", InGitDBCLIVersion: InGitDBCLIVersion,
+	}
+	if err := valid.validate(); err != nil {
+		t.Fatalf("valid status request: %v", err)
+	}
+	tests := []struct {
+		name   string
+		mutate func(*StatusRequest)
+	}{
+		{name: "installation", mutate: func(r *StatusRequest) { r.InstallationID = 0 }},
+		{name: "repository id", mutate: func(r *StatusRequest) { r.ExpectedRepositoryID = 0 }},
+		{name: "owner", mutate: func(r *StatusRequest) { r.Owner = "octo/team" }},
+		{name: "repository", mutate: func(r *StatusRequest) { r.Repository = "" }},
+		{name: "default branch", mutate: func(r *StatusRequest) { r.DefaultBranch = "" }},
+		{name: "onboarding branch", mutate: func(r *StatusRequest) { r.Branch = "" }},
+		{name: "pull request", mutate: func(r *StatusRequest) { r.PRNumber = -1 }},
+		{name: "CLI version", mutate: func(r *StatusRequest) { r.InGitDBCLIVersion = "latest" }},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			request := valid
+			test.mutate(&request)
+			if err := request.validate(); err == nil {
+				t.Fatal("expected validation error")
+			}
+		})
+	}
+}
+
+func TestGitHubProviderRejectsInvalidRepositoryState(t *testing.T) {
+	tests := []struct {
+		name           string
+		repositoryJSON string
+		refStatus      int
+		refJSON        string
+		wantErr        error
+	}{
+		{name: "public", repositoryJSON: `{"id":99,"name":"vault","private":false,"default_branch":"main","owner":{"login":"octo"}}`, wantErr: ErrRepositoryMustBePrivate},
+		{name: "incomplete identity", repositoryJSON: `{"id":0,"name":"vault","private":true,"default_branch":"main","owner":{"login":"octo"}}`},
+		{name: "missing default head", repositoryJSON: `{"id":99,"name":"vault","private":true,"default_branch":"main","owner":{"login":"octo"}}`, refStatus: http.StatusNotFound, wantErr: ErrRepositoryIsEmpty},
+		{name: "empty default head", repositoryJSON: `{"id":99,"name":"vault","private":true,"default_branch":"main","owner":{"login":"octo"}}`, refJSON: `{"object":{}}`, wantErr: ErrRepositoryIsEmpty},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			mux.HandleFunc("/repos/octo/vault", func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprint(w, test.repositoryJSON)
+			})
+			mux.HandleFunc("/repos/octo/vault/git/ref/heads/main", func(w http.ResponseWriter, _ *http.Request) {
+				if test.refStatus != 0 {
+					w.WriteHeader(test.refStatus)
+					_, _ = fmt.Fprint(w, `{"message":"missing"}`)
+					return
+				}
+				_, _ = fmt.Fprint(w, test.refJSON)
+			})
+			server := httptest.NewServer(mux)
+			t.Cleanup(server.Close)
+			provider, err := NewGitHubProvider(new(recordingMinter), server.Client(), server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = provider.InspectRepository(context.Background(), 42, "octo", "vault")
+			if test.wantErr != nil {
+				if !errors.Is(err, test.wantErr) {
+					t.Fatalf("expected %v, got %v", test.wantErr, err)
+				}
+			} else if err == nil {
+				t.Fatal("expected incomplete repository state to fail")
+			}
+		})
+	}
+}
+
+func TestObserveValidationCheckStates(t *testing.T) {
+	tests := []struct {
+		name       string
+		statusCode int
+		body       string
+		wantState  connection4ovdb.OnboardingState
+		wantCheck  connection4ovdb.CheckConclusion
+		wantErr    bool
+	}{
+		{name: "API error", statusCode: http.StatusInternalServerError, body: `{"message":"unavailable"}`, wantState: connection4ovdb.OnboardingValidating, wantErr: true},
+		{name: "no run", body: `{"total_count":0,"check_runs":[]}`, wantState: connection4ovdb.OnboardingValidating},
+		{name: "in progress", body: `{"total_count":1,"check_runs":[{"status":"in_progress"}]}`, wantState: connection4ovdb.OnboardingValidating},
+		{name: "failure", body: `{"total_count":1,"check_runs":[{"status":"completed","conclusion":"failure"}]}`, wantState: connection4ovdb.OnboardingChecksFailed, wantCheck: connection4ovdb.CheckFailure},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			mux.HandleFunc("/repos/octo/vault/commits/head-sha/check-runs", func(w http.ResponseWriter, _ *http.Request) {
+				if test.statusCode != 0 {
+					w.WriteHeader(test.statusCode)
+				}
+				_, _ = fmt.Fprint(w, test.body)
+			})
+			server := httptest.NewServer(mux)
+			t.Cleanup(server.Close)
+			provider, err := NewGitHubProvider(new(recordingMinter), server.Client(), server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client, err := provider.client("installation-secret")
+			if err != nil {
+				t.Fatal(err)
+			}
+			check, state, err := observeValidationCheck(context.Background(), client, "octo", "vault", "head-sha", false)
+			if (err != nil) != test.wantErr || state != test.wantState || check != test.wantCheck {
+				t.Fatalf("check=%q state=%q err=%v", check, state, err)
+			}
+		})
+	}
+}
+
 func TestGitHubProviderInspectRepositoryUsesContentsRead(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/repos/octo/vault", func(w http.ResponseWriter, _ *http.Request) {

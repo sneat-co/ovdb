@@ -161,6 +161,7 @@ func (v *fakeVerifier) VerifyUserControlsInstallation(_ context.Context, code st
 
 type fakeOnboarder struct {
 	inspectCalls int
+	inspectErr   error
 	openCalls    int
 	openErr      error
 	refreshCalls int
@@ -170,6 +171,9 @@ type fakeOnboarder struct {
 
 func (p *fakeOnboarder) InspectRepository(_ context.Context, installationID int64, owner, repository string) (RepositoryReceipt, error) {
 	p.inspectCalls++
+	if p.inspectErr != nil {
+		return RepositoryReceipt{}, p.inspectErr
+	}
 	return RepositoryReceipt{RepositoryID: 99, Owner: "octo", Repository: "vault", DefaultBranch: "main", BaseHeadSHA: "base-sha"}, nil
 }
 
@@ -216,6 +220,121 @@ func startTestSession(t *testing.T, service *Service) StartResult {
 		t.Fatal(err)
 	}
 	return result
+}
+
+func TestNewServiceValidation(t *testing.T) {
+	sessions := new(memorySessions)
+	connections := new(memoryConnections)
+	verifier := new(fakeVerifier)
+	provider := new(fakeOnboarder)
+	tests := []struct {
+		name        string
+		sessions    connection4ovdb.SessionStore
+		connections connection4ovdb.Store
+		verifier    InstallationVerifier
+		provider    RepositoryOnboarder
+		version     string
+	}{
+		{name: "sessions", connections: connections, verifier: verifier, provider: provider, version: InGitDBCLIVersion},
+		{name: "connections", sessions: sessions, verifier: verifier, provider: provider, version: InGitDBCLIVersion},
+		{name: "verifier", sessions: sessions, connections: connections, provider: provider, version: InGitDBCLIVersion},
+		{name: "provider", sessions: sessions, connections: connections, verifier: verifier, version: InGitDBCLIVersion},
+		{name: "version", sessions: sessions, connections: connections, verifier: verifier, provider: provider, version: "latest"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if _, err := NewService(test.sessions, test.connections, test.verifier, test.provider, test.version); err == nil {
+				t.Fatal("expected configuration error")
+			}
+		})
+	}
+}
+
+func TestServiceStartValidationAndRandomFailures(t *testing.T) {
+	service, _, _ := newTestService(t, new(fakeVerifier), new(fakeOnboarder))
+	invalid := []StartRequest{
+		{UserID: "user", SpaceID: "space"},
+		{ApplicationID: "sneat.app", SpaceID: "space"},
+		{ApplicationID: "sneat.app", UserID: "user"},
+	}
+	for _, request := range invalid {
+		if _, err := service.Start(context.Background(), request); err == nil {
+			t.Fatalf("expected invalid request to fail: %+v", request)
+		}
+	}
+	valid := StartRequest{ApplicationID: "sneat.app", UserID: "user", SpaceID: "space"}
+	service.random = bytes.NewReader(nil)
+	if _, err := service.Start(context.Background(), valid); err == nil {
+		t.Fatal("expected session id entropy failure")
+	}
+	service.random = bytes.NewReader(make([]byte, 18))
+	if _, err := service.Start(context.Background(), valid); err == nil {
+		t.Fatal("expected nonce entropy failure")
+	}
+}
+
+func TestParseStateValidation(t *testing.T) {
+	invalid := []string{" session.nonce", "missing-separator", ".nonce", "session.", "session.nonce.extra", "!.bm9uY2U", "c2Vzc2lvbg.!"}
+	for _, state := range invalid {
+		if _, _, err := parseState(state); err == nil {
+			t.Fatalf("expected invalid state %q to fail", state)
+		}
+	}
+	sessionID, nonce, err := parseState("c2Vzc2lvbg.bm9uY2U")
+	if err != nil || sessionID != "c2Vzc2lvbg" || nonce != "bm9uY2U" {
+		t.Fatalf("unexpected parsed state: session=%q nonce=%q err=%v", sessionID, nonce, err)
+	}
+}
+
+func TestServiceCompleteValidationAndProviderErrors(t *testing.T) {
+	service, _, _ := newTestService(t, new(fakeVerifier), new(fakeOnboarder))
+	invalid := []CompleteRequest{
+		{UserID: "user-1"},
+		{ApplicationID: "sneat.app", UserID: "user-1"},
+		{ApplicationID: "sneat.app", UserID: "user-1", OAuthCode: "code", InstallationID: 1, Owner: "octo/team", Repository: "vault"},
+		{ApplicationID: "sneat.app", UserID: "user-1", OAuthCode: "code", InstallationID: 1, Owner: "octo", Repository: "vault", State: "invalid"},
+	}
+	for _, request := range invalid {
+		if _, err := service.Complete(context.Background(), request); err == nil {
+			t.Fatalf("expected invalid callback to fail: %+v", request)
+		}
+	}
+	provider := &fakeOnboarder{inspectErr: errors.New("repository unavailable")}
+	service, _, _ = newTestService(t, new(fakeVerifier), provider)
+	started := startTestSession(t, service)
+	_, err := service.Complete(context.Background(), CompleteRequest{
+		ApplicationID: "sneat.app", UserID: "user-1", State: started.State, OAuthCode: "oauth-code",
+		InstallationID: 42, Owner: "octo", Repository: "vault",
+	})
+	if err == nil || provider.inspectCalls != 1 || provider.openCalls != 0 {
+		t.Fatalf("repository inspection failure must stop before mutation: err=%v provider=%+v", err, provider)
+	}
+}
+
+func TestServiceRefreshValidationAndProviderError(t *testing.T) {
+	provider := new(fakeOnboarder)
+	service, _, _ := newTestService(t, new(fakeVerifier), provider)
+	if _, err := service.Refresh(context.Background(), RefreshRequest{}); err == nil {
+		t.Fatal("expected missing application and Space ids to fail")
+	}
+	if _, err := service.Refresh(context.Background(), RefreshRequest{ApplicationID: "sneat.app", SpaceID: "missing"}); !errors.Is(err, connection4ovdb.ErrConnectionNotFound) {
+		t.Fatalf("expected missing Space connection, got %v", err)
+	}
+	started := startTestSession(t, service)
+	connection, err := service.Complete(context.Background(), CompleteRequest{
+		ApplicationID: "sneat.app", UserID: "user-1", State: started.State, OAuthCode: "oauth-code",
+		InstallationID: 42, Owner: "octo", Repository: "vault",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider.statusErr = errors.New("checks unavailable")
+	returned, err := service.Refresh(context.Background(), RefreshRequest{
+		ApplicationID: "sneat.app", SpaceID: "space-1", ConnectionID: connection.ID,
+	})
+	if err == nil || returned == nil || returned.ID != connection.ID {
+		t.Fatalf("provider status error must return the durable connection: connection=%+v err=%v", returned, err)
+	}
 }
 
 func TestServiceStartAndCompletePersistsReceipt(t *testing.T) {

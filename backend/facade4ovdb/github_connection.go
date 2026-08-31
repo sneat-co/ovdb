@@ -64,7 +64,15 @@ func (r RefreshGitHubConnectionRequest) Validate() error {
 	return nil
 }
 
-var newGitHubConnectionService = defaultGitHubConnectionService
+type githubConnectionService interface {
+	Start(ctx context.Context, request onboarding4ovdb.StartRequest) (onboarding4ovdb.StartResult, error)
+	Complete(ctx context.Context, request onboarding4ovdb.CompleteRequest) (*connection4ovdb.Connection, error)
+	Refresh(ctx context.Context, request onboarding4ovdb.RefreshRequest) (*connection4ovdb.Connection, error)
+}
+
+var newGitHubConnectionService = func(ctx context.Context) (githubConnectionService, error) {
+	return defaultGitHubConnectionService(ctx)
+}
 
 func StartGitHubConnection(ctx facade.ContextWithUser, request dto4spaceus.SpaceRequest) (StartGitHubConnectionResponse, error) {
 	if err := request.Validate(); err != nil {

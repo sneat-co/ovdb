@@ -22,4 +22,29 @@ func TestSessionValidateAndNonceComparison(t *testing.T) {
 	if NonceHashMatches(make([]byte, 32), different) {
 		t.Fatal("different SHA-256 digests must not match")
 	}
+	if NonceHashMatches(make([]byte, 31), make([]byte, 31)) {
+		t.Fatal("non-SHA-256 digests must not match")
+	}
+	tests := []struct {
+		name   string
+		mutate func(*Session)
+	}{
+		{name: "id", mutate: func(s *Session) { s.ID = "" }},
+		{name: "application", mutate: func(s *Session) { s.ApplicationID = "" }},
+		{name: "user", mutate: func(s *Session) { s.UserID = "" }},
+		{name: "Space", mutate: func(s *Session) { s.SpaceID = "" }},
+		{name: "operation", mutate: func(s *Session) { s.Operation = "export" }},
+		{name: "nonce", mutate: func(s *Session) { s.NonceHash = make([]byte, 31) }},
+		{name: "created", mutate: func(s *Session) { s.CreatedAt = time.Time{} }},
+		{name: "expiry", mutate: func(s *Session) { s.ExpiresAt = s.CreatedAt }},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			candidate := session
+			test.mutate(&candidate)
+			if err := candidate.Validate(); err == nil {
+				t.Fatal("expected validation error")
+			}
+		})
+	}
 }
