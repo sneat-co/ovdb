@@ -179,7 +179,7 @@ func TestGitHubProviderCreateExportUsesOneCommitAndPreservesBase(t *testing.T) {
 	defer srv.Close()
 	p, _ := NewGitHubProvider(func(context.Context, int64, string, map[string]string) (string, error) { return "token", nil }, srv.Client(), srv.URL)
 	c := &connection4ovdb.Connection{InstallationID: 1, RepositoryID: 2, Owner: "owner", Name: "repo", Branch: "main"}
-	s := Snapshot{SpaceID: "space-a", SchemaIdentity: SneatAppSpaceExportProfile, Files: []File{{Path: "sneat/spaces/space-a/a.yaml", Content: []byte("a: b")}}}
+	s := testSnapshot(t, "space-a")
 	r, err := p.CreateExport(context.Background(), c, s, "key")
 	if err != nil {
 		t.Fatal(err)

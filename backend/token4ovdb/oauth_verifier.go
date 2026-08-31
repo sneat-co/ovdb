@@ -162,7 +162,8 @@ func (v *InstallationVerifier) VerifyUserControlsInstallation(ctx context.Contex
 }
 
 // ResolveSinglePrivateRepository exchanges the callback code and resolves the
-// only private repository visible to this GitHub App installation set.
+// only private repository visible to this GitHub App installation set. Neither
+// the installation nor repository identity is accepted from the browser.
 func (v *InstallationVerifier) ResolveSinglePrivateRepository(ctx context.Context, code string) (connection4ovdb.ResolvedRepository, error) {
 	if strings.TrimSpace(code) == "" {
 		return connection4ovdb.ResolvedRepository{}, errors.New("install authorization code is required")
@@ -185,24 +186,32 @@ func (v *InstallationVerifier) ResolveSinglePrivateRepository(ctx context.Contex
 			break
 		}
 		for _, inst := range payload.Installations {
-			var repos struct {
-				Repositories []struct {
-					ID      int64  `json:"id"`
-					Name    string `json:"name"`
-					Private bool   `json:"private"`
-					Owner   struct {
-						Login string `json:"login"`
-					} `json:"owner"`
-				} `json:"repositories"`
-			}
-			if err := v.getJSON(ctx, fmt.Sprintf("%s/user/installations/%d/repositories?per_page=%d&page=1", v.apiBaseURL, inst.ID, installationsPerPage), token, &repos); err != nil {
-				return connection4ovdb.ResolvedRepository{}, err
-			}
-			for _, repo := range repos.Repositories {
-				if repo.Private {
-					found = append(found, connection4ovdb.ResolvedRepository{InstallationID: inst.ID, RepositoryID: repo.ID, Owner: repo.Owner.Login, Name: repo.Name})
+			for repoPage := 1; repoPage <= maxInstallationPages; repoPage++ {
+				var repos struct {
+					Repositories []struct {
+						ID      int64  `json:"id"`
+						Name    string `json:"name"`
+						Private bool   `json:"private"`
+						Owner   struct {
+							Login string `json:"login"`
+						} `json:"owner"`
+					} `json:"repositories"`
+				}
+				if err := v.getJSON(ctx, fmt.Sprintf("%s/user/installations/%d/repositories?per_page=%d&page=%d", v.apiBaseURL, inst.ID, installationsPerPage, repoPage), token, &repos); err != nil {
+					return connection4ovdb.ResolvedRepository{}, err
+				}
+				for _, repo := range repos.Repositories {
+					if repo.Private {
+						found = append(found, connection4ovdb.ResolvedRepository{InstallationID: inst.ID, RepositoryID: repo.ID, Owner: repo.Owner.Login, Name: repo.Name})
+					}
+				}
+				if len(repos.Repositories) < installationsPerPage {
+					break
 				}
 			}
+		}
+		if len(payload.Installations) < installationsPerPage {
+			break
 		}
 	}
 	if len(found) != 1 {

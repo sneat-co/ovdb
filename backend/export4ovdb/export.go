@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sneat-co/ovdb/backend/connection4ovdb"
+	"gopkg.in/yaml.v3"
 )
 
 const SneatAppSpaceExportProfile = "sneat.app-space-export.v1"
@@ -96,17 +97,54 @@ func (r Request) Validate() error {
 	return nil
 }
 func (s Snapshot) Validate() error {
-	if strings.TrimSpace(s.SchemaIdentity) == "" {
-		return errors.New("snapshot schema identity is required")
+	if err := validateSpaceID(s.SpaceID); err != nil {
+		return err
 	}
-	seen := map[string]bool{}
-	for _, f := range s.Files {
-		if !strings.HasPrefix(f.Path, "sneat/spaces/") || strings.Contains(f.Path, "..") || seen[f.Path] {
-			return fmt.Errorf("invalid or duplicate snapshot path %q", f.Path)
-		}
-		seen[f.Path] = true
+	if s.SchemaIdentity != SneatAppSpaceExportProfile {
+		return fmt.Errorf("snapshot schema identity must be %q", SneatAppSpaceExportProfile)
+	}
+	if s.CreatedAt.IsZero() {
+		return errors.New("snapshot creation time is required")
+	}
+	if len(s.Files) != 1 {
+		return errors.New("snapshot must contain exactly one managed data file")
+	}
+	file := s.Files[0]
+	if file.Path != managedSpaceFilePath(s.SpaceID) {
+		return fmt.Errorf("snapshot path must be %q", managedSpaceFilePath(s.SpaceID))
+	}
+	if len(file.Content) == 0 {
+		return errors.New("snapshot content is required")
+	}
+	var envelope struct {
+		SnapshotFormat string    `yaml:"snapshotFormat"`
+		SpaceID        string    `yaml:"spaceId"`
+		Document       yaml.Node `yaml:"document"`
+	}
+	if err := yaml.Unmarshal(file.Content, &envelope); err != nil {
+		return fmt.Errorf("decode snapshot envelope: %w", err)
+	}
+	if envelope.SnapshotFormat != SneatAppFirestoreSpaceSnapshotFormat {
+		return fmt.Errorf("snapshot format must be %q", SneatAppFirestoreSpaceSnapshotFormat)
+	}
+	if envelope.SpaceID != s.SpaceID {
+		return errors.New("snapshot envelope Space ID does not match snapshot identity")
+	}
+	if envelope.Document.Kind != yaml.MappingNode {
+		return errors.New("snapshot document envelope is required")
 	}
 	return nil
+}
+
+func validateSpaceID(spaceID string) error {
+	if strings.TrimSpace(spaceID) == "" || strings.ContainsAny(spaceID, "/\\") || strings.Contains(spaceID, "..") {
+		return errors.New("space ID is not path-safe")
+	}
+	return nil
+}
+
+func managedSpaceFilePath(spaceID string) string {
+	return "sneat/spaces/" + spaceID + "/space.yaml"
 }
 func DeterministicSourceRevision(s Snapshot) string {
 	files := append([]File(nil), s.Files...)
@@ -187,11 +225,13 @@ func (s *Service) Start(ctx context.Context, r Request) (*Receipt, error) {
 	if err != nil {
 		return nil, err
 	}
+	if snap.SpaceID != r.SpaceID {
+		return nil, errors.New("snapshot Space ID does not match export request")
+	}
 	if err = snap.Validate(); err != nil {
 		return nil, err
 	}
 	snap.SourceRevision = DeterministicSourceRevision(snap)
-	snap.SpaceID = r.SpaceID
 	now := nowUTC(s.Now)
 	reserved := Receipt{ID: exportID(r), ApplicationID: r.ApplicationID, ConnectionID: r.ConnectionID, SpaceID: r.SpaceID, IdempotencyKey: r.IdempotencyKey, SourceRevision: snap.SourceRevision, SchemaIdentity: snap.SchemaIdentity, State: StateCreating, CreatedAt: now, UpdatedAt: now}
 	if !reused {

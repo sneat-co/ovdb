@@ -6,7 +6,17 @@ import (
 	"github.com/sneat-co/ovdb/backend/connection4ovdb"
 	"strings"
 	"testing"
+	"time"
 )
+
+func testSnapshot(t *testing.T, spaceID string) Snapshot {
+	t.Helper()
+	snapshot, err := BuildCompleteSpaceSnapshot(spaceID, Document{Exists: true}, time.Date(2026, 8, 31, 12, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("build test snapshot: %v", err)
+	}
+	return snapshot
+}
 
 func TestSnapshotRevisionIsOrderIndependent(t *testing.T) {
 	a := Snapshot{SchemaIdentity: SneatAppSpaceExportProfile, Files: []File{{Path: "sneat/spaces/s1/b", Content: []byte("b")}, {Path: "sneat/spaces/s1/a", Content: []byte("a")}}}
@@ -149,7 +159,7 @@ func TestServiceStartPropagatesReaderAndStoreFailures(t *testing.T) {
 	if _, err := svc.Start(context.Background(), r); !errors.Is(err, readerErr) {
 		t.Fatalf("reader error: %v", err)
 	}
-	svc.Reader = fakeReader{Snapshot{SchemaIdentity: SneatAppSpaceExportProfile, Files: []File{{Path: "sneat/spaces/s/a"}}}}
+	svc.Reader = fakeReader{testSnapshot(t, "s")}
 	svc.Store = &errorLookupStore{}
 	if _, err := svc.Start(context.Background(), r); err == nil || err.Error() != "lookup failed" {
 		t.Fatalf("store lookup error: %v", err)
@@ -196,7 +206,7 @@ func (conflictProvider) RefreshExport(context.Context, *Receipt) (Receipt, error
 func TestServiceMarksReservationFailedWhenProviderFails(t *testing.T) {
 	base := &connection4ovdb.Connection{ID: "c", ApplicationID: "a", CreatedByUserID: "u", InstallationID: 1, RepositoryID: 1, Owner: "o", Name: "r", Branch: "main", SpaceIDs: []string{"s"}, Onboarding: connection4ovdb.Onboarding{State: connection4ovdb.OnboardingReady, ProfilePreexisting: true, DefaultHeadSHA: "x", CheckedHeadSHA: "x", CheckConclusion: connection4ovdb.CheckSuccess}}
 	st := &fakeStore{}
-	svc := &Service{Connections: fakeConn{base}, Store: st, Reader: fakeReader{Snapshot{SchemaIdentity: SneatAppSpaceExportProfile, Files: []File{{Path: "sneat/spaces/s/a"}}}}, Provider: failingProvider{}}
+	svc := &Service{Connections: fakeConn{base}, Store: st, Reader: fakeReader{testSnapshot(t, "s")}, Provider: failingProvider{}}
 	if _, err := svc.Start(context.Background(), Request{ApplicationID: "a", ConnectionID: "c", SpaceID: "s", IdempotencyKey: "k"}); err == nil || st.r.State != StateFailed {
 		t.Fatalf("err=%v receipt=%+v", err, st.r)
 	}
@@ -205,7 +215,7 @@ func TestServiceMarksReservationFailedWhenProviderFails(t *testing.T) {
 func TestServiceMarksDisconnectedReceiptOnProviderDrift(t *testing.T) {
 	base := &connection4ovdb.Connection{ID: "c", ApplicationID: "a", CreatedByUserID: "u", InstallationID: 1, RepositoryID: 1, Owner: "o", Name: "r", Branch: "main", SpaceIDs: []string{"s"}, Onboarding: connection4ovdb.Onboarding{State: connection4ovdb.OnboardingReady, ProfilePreexisting: true, DefaultHeadSHA: "x", CheckedHeadSHA: "x", CheckConclusion: connection4ovdb.CheckSuccess}}
 	st := &fakeStore{}
-	svc := &Service{Connections: fakeConn{base}, Store: st, Reader: fakeReader{Snapshot{SchemaIdentity: SneatAppSpaceExportProfile, Files: []File{{Path: "sneat/spaces/s/a"}}}}, Provider: disconnectedProvider{}}
+	svc := &Service{Connections: fakeConn{base}, Store: st, Reader: fakeReader{testSnapshot(t, "s")}, Provider: disconnectedProvider{}}
 	if _, err := svc.Start(context.Background(), Request{ApplicationID: "a", ConnectionID: "c", SpaceID: "s", IdempotencyKey: "k"}); !errors.Is(err, ErrExportDisconnected) || st.r.State != StateDisconnected {
 		t.Fatalf("provider drift must persist disconnected receipt: receipt=%+v err=%v", st.r, err)
 	}
@@ -213,7 +223,7 @@ func TestServiceMarksDisconnectedReceiptOnProviderDrift(t *testing.T) {
 func TestServiceStartRequiresReadyConnectionAndReplays(t *testing.T) {
 	base := &connection4ovdb.Connection{ID: "c", ApplicationID: "a", CreatedByUserID: "u", InstallationID: 1, RepositoryID: 1, Owner: "o", Name: "r", Branch: "main", SpaceIDs: []string{"s"}, Onboarding: connection4ovdb.Onboarding{State: connection4ovdb.OnboardingReady, ProfilePreexisting: true, DefaultHeadSHA: "x", CheckedHeadSHA: "x", CheckConclusion: connection4ovdb.CheckSuccess}}
 	st := &fakeStore{}
-	svc := &Service{Connections: fakeConn{base}, Store: st, Reader: fakeReader{Snapshot{SchemaIdentity: SneatAppSpaceExportProfile, Files: []File{{Path: "sneat/spaces/s/a"}}}}, Provider: fakeProvider{}}
+	svc := &Service{Connections: fakeConn{base}, Store: st, Reader: fakeReader{testSnapshot(t, "s")}, Provider: fakeProvider{}}
 	r := Request{ApplicationID: "a", ConnectionID: "c", SpaceID: "s", IdempotencyKey: "k"}
 	one, err := svc.Start(context.Background(), r)
 	if err != nil {

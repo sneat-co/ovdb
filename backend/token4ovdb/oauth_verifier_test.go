@@ -59,12 +59,13 @@ func TestNewInstallationVerifierFromEnv_dormantAndHalfConfigured(t *testing.T) {
 
 // fakeGitHub is a stand-in for GitHub's OAuth + REST endpoints used by the verifier.
 type fakeGitHub struct {
-	code          string   // the one valid install-callback code
-	token         string   // the user-to-server token to hand back
-	oauthError    string   // if set, the token exchange returns {"error": ...} with HTTP 200
-	installIDs    []int64  // installations the user can see (across pages)
-	repos         []string // repos in the (single) installation
-	installStatus int      // override /user/installations status (0 = 200)
+	code            string   // the one valid install-callback code
+	token           string   // the user-to-server token to hand back
+	oauthError      string   // if set, the token exchange returns {"error": ...} with HTTP 200
+	installIDs      []int64  // installations the user can see (across pages)
+	repos           []string // repos in the (single) installation
+	publicRepoCount int      // first N repos are public; the rest are private
+	installStatus   int      // override /user/installations status (0 = 200)
 }
 
 func newFakeGitHubServer(t *testing.T, fg fakeGitHub) *httptest.Server {
@@ -134,7 +135,8 @@ func newFakeGitHubServer(t *testing.T, fg fakeGitHub) *httptest.Server {
 		}
 		parts := make([]string, len(chunk))
 		for i, name := range chunk {
-			parts[i] = fmt.Sprintf(`{"full_name":%q,"id":1,"name":"data","private":true,"owner":{"login":"octocat"}}`, name)
+			private := start+i >= fg.publicRepoCount
+			parts[i] = fmt.Sprintf(`{"full_name":%q,"id":%d,"name":"data","private":%t,"owner":{"login":"octocat"}}`, name, start+i+1, private)
 		}
 		_, _ = fmt.Fprintf(w, `{"total_count":%d,"repositories":[%s]}`, len(fg.repos), strings.Join(parts, ","))
 	})
@@ -163,6 +165,22 @@ func TestResolveSinglePrivateRepositoryRejectsZeroOrMultiple(t *testing.T) {
 		if _, err := v.ResolveSinglePrivateRepository(context.Background(), "good-code"); !errors.Is(err, ErrRepositorySelectionAmbiguous) {
 			t.Fatalf("repos=%v err=%v", repos, err)
 		}
+	}
+}
+
+func TestResolveSinglePrivateRepositoryPaginatesRepositories(t *testing.T) {
+	repos := make([]string, installationsPerPage+1)
+	for i := range repos {
+		repos[i] = fmt.Sprintf("octocat/repo-%03d", i)
+	}
+	srv := newFakeGitHubServer(t, fakeGitHub{
+		code: "good-code", token: "user-token", installIDs: []int64{42},
+		repos: repos, publicRepoCount: installationsPerPage,
+	})
+	v := newTestVerifier(t, srv)
+	got, err := v.ResolveSinglePrivateRepository(context.Background(), "good-code")
+	if err != nil || got.InstallationID != 42 || got.RepositoryID != installationsPerPage+1 {
+		t.Fatalf("resolved later-page private repository=%+v err=%v", got, err)
 	}
 }
 
