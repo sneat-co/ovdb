@@ -8,7 +8,9 @@ require (
 	github.com/dal-go/dalgo v0.74.1
 	github.com/dal-go/record v0.1.3
 	github.com/golang-jwt/jwt/v5 v5.3.1
+	github.com/google/go-github/v88 v88.0.0
 	github.com/ingitdb/dalgo2ingitdb4github v0.2.8
+	github.com/ingitdb/ingitdb-go/ingitdb v0.6.0
 	github.com/sneat-co/sneat-core-modules v0.65.16
 	github.com/sneat-co/sneat-go-core v0.66.7
 	github.com/strongo/logus v0.4.1
@@ -23,9 +25,7 @@ require (
 	github.com/bits-and-blooms/bitset v1.24.6 // indirect
 	github.com/bots-go-framework/bots-fw-store v0.14.1 // indirect
 	github.com/crediterra/money v0.3.5 // indirect
-	github.com/google/go-github/v88 v88.0.0 // indirect
 	github.com/google/go-querystring v1.2.0 // indirect
-	github.com/ingitdb/ingitdb-go/ingitdb v0.5.2 // indirect
 	github.com/ingr-io/ingr-go v0.0.2 // indirect
 	github.com/mschoch/smat v0.2.0 // indirect
 	github.com/pelletier/go-toml/v2 v2.4.3 // indirect

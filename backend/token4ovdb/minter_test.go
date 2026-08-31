@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -252,6 +253,67 @@ func TestInstallationToken_reMintsWhenRepoChanges(t *testing.T) {
 	}
 	if hits != 2 {
 		t.Errorf("expected 2 calls for different repos, got %d", hits)
+	}
+}
+
+func TestInstallationToken_cacheSeparatesPermissionSets(t *testing.T) {
+	_, pemKey := generateTestKey(t)
+	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+	hits := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		var body installationTokenRequest
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if hits == 1 && len(body.Permissions) != 1 {
+			t.Fatalf("first token should be contents-only, got %v", body.Permissions)
+		}
+		if hits == 2 && (len(body.Permissions) != 3 || body.Permissions["workflows"] != "write") {
+			t.Fatalf("second token should carry onboarding permissions, got %v", body.Permissions)
+		}
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(installationTokenResponse{
+			Token: fmt.Sprintf("token-%d", hits), ExpiresAt: now.Add(time.Hour),
+		})
+	}))
+	t.Cleanup(server.Close)
+	minter, err := NewMinter("31337", pemKey,
+		WithAPIBaseURL(server.URL), WithHTTPClient(server.Client()), WithNow(func() time.Time { return now }))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	contentsToken, err := minter.InstallationToken(context.Background(), 42, "owner/repo1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	onboardingToken, err := minter.InstallationTokenForPermissions(context.Background(), 42, "owner/repo1", OnboardingPermissions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if contentsToken == onboardingToken || hits != 2 {
+		t.Fatalf("permission sets must not share a token: contents=%q onboarding=%q hits=%d", contentsToken, onboardingToken, hits)
+	}
+	if _, err = minter.InstallationTokenForPermissions(context.Background(), 42, "owner/repo1", OnboardingPermissions); err != nil {
+		t.Fatal(err)
+	}
+	if hits != 2 {
+		t.Fatalf("identical permission set should reuse cache, hits=%d", hits)
+	}
+}
+
+func TestInstallationTokenForPermissions_rejectsInvalidSet(t *testing.T) {
+	_, pemKey := generateTestKey(t)
+	minter, err := NewMinter("31337", pemKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = minter.InstallationTokenForPermissions(context.Background(), 42, "owner/repo", nil); err == nil {
+		t.Fatal("expected empty permissions to fail")
+	}
+	if _, err = minter.InstallationTokenForPermissions(context.Background(), 42, "owner/repo", InstallationPermissions{"contents": "admin"}); err == nil {
+		t.Fatal("expected invalid permission level to fail")
 	}
 }
 

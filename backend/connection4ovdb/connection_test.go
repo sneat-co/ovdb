@@ -4,7 +4,7 @@ import "testing"
 
 func validConnection() Connection {
 	return Connection{
-		ID: "conn-1", ApplicationID: "sneat.app", InstallationID: 11,
+		ID: "conn-1", ApplicationID: "sneat.app", CreatedByUserID: "user-1", InstallationID: 11,
 		RepositoryID: 22, Owner: "octo", Name: "vault", Branch: "main",
 		SpaceIDs: []string{"space-1"}, Onboarding: Onboarding{State: OnboardingPending},
 	}
@@ -24,17 +24,43 @@ func TestConnectionValidateRejectsMissingStableRepositoryID(t *testing.T) {
 	}
 }
 
-func TestReadyOnboardingRequiresExactSuccessfulHead(t *testing.T) {
+func TestReadyToMergeOnboardingRequiresExactSuccessfulHead(t *testing.T) {
 	c := validConnection()
-	c.Onboarding = Onboarding{State: OnboardingReady, PRHeadSHA: "new", CheckedHeadSHA: "old", CheckConclusion: CheckSuccess}
+	c.Onboarding = Onboarding{State: OnboardingReadyToMerge, PRHeadSHA: "new", CheckedHeadSHA: "old", CheckConclusion: CheckSuccess}
 	if err := c.Validate(); err == nil {
 		t.Fatal("expected exact-head validation error")
 	}
 }
 
-func TestReadyOnboardingAcceptsExactSuccessfulHead(t *testing.T) {
+func TestReadyToMergeOnboardingAcceptsExactSuccessfulHead(t *testing.T) {
 	c := validConnection()
-	c.Onboarding = Onboarding{State: OnboardingReady, PRHeadSHA: "new", CheckedHeadSHA: "new", CheckConclusion: CheckSuccess}
+	c.Onboarding = Onboarding{State: OnboardingReadyToMerge, PRHeadSHA: "new", CheckedHeadSHA: "new", CheckConclusion: CheckSuccess}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReadyOnboardingRequiresMergedAndCheckedDefaultHead(t *testing.T) {
+	c := validConnection()
+	c.Onboarding = Onboarding{
+		State: OnboardingReady, PRHeadSHA: "pr-head", MergeCommitSHA: "merge-head",
+		DefaultHeadSHA: "default-head", CheckedHeadSHA: "default-head", CheckConclusion: CheckSuccess,
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	c.Onboarding.CheckedHeadSHA = "stale-head"
+	if err := c.Validate(); err == nil {
+		t.Fatal("expected stale default-head check to fail validation")
+	}
+}
+
+func TestReadyOnboardingAcceptsCheckedPreexistingProfile(t *testing.T) {
+	c := validConnection()
+	c.Onboarding = Onboarding{
+		State: OnboardingReady, ProfilePreexisting: true,
+		DefaultHeadSHA: "default-head", CheckedHeadSHA: "default-head", CheckConclusion: CheckSuccess,
+	}
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}

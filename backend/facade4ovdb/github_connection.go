@@ -1,0 +1,187 @@
+package facade4ovdb
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/dal-go/dalgo/dal"
+	"github.com/sneat-co/ovdb/backend/connection4ovdb"
+	"github.com/sneat-co/ovdb/backend/const4ovdb"
+	"github.com/sneat-co/ovdb/backend/dal4ovdb"
+	"github.com/sneat-co/ovdb/backend/onboarding4ovdb"
+	"github.com/sneat-co/ovdb/backend/token4ovdb"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
+	"github.com/sneat-co/sneat-go-core/facade"
+)
+
+const SneatAppApplicationID = "sneat.app"
+
+type StartGitHubConnectionResponse struct {
+	AuthorizationURL string    `json:"authorizationUrl"`
+	State            string    `json:"state"`
+	ExpiresAt        time.Time `json:"expiresAt"`
+}
+
+type CompleteGitHubConnectionRequest struct {
+	State          string `json:"state"`
+	Code           string `json:"code"`
+	InstallationID int64  `json:"installationId"`
+	Owner          string `json:"owner"`
+	Repository     string `json:"repository"`
+}
+
+func (r CompleteGitHubConnectionRequest) Validate() error {
+	if strings.TrimSpace(r.State) == "" || strings.TrimSpace(r.Code) == "" {
+		return errors.New("state and GitHub authorization code are required")
+	}
+	if r.InstallationID <= 0 || strings.TrimSpace(r.Owner) == "" || strings.TrimSpace(r.Repository) == "" {
+		return errors.New("installation id, repository owner, and repository name are required")
+	}
+	if strings.Contains(r.Owner, "/") || strings.Contains(r.Repository, "/") {
+		return errors.New("repository owner and name must be individual path segments")
+	}
+	return nil
+}
+
+type GitHubConnectionResponse struct {
+	Connection *connection4ovdb.Connection `json:"connection"`
+}
+
+type RefreshGitHubConnectionRequest struct {
+	dto4spaceus.SpaceRequest
+	ConnectionID string `json:"connectionID"`
+}
+
+func (r RefreshGitHubConnectionRequest) Validate() error {
+	if err := r.SpaceRequest.Validate(); err != nil {
+		return err
+	}
+	return nil
+}
+
+var newGitHubConnectionService = defaultGitHubConnectionService
+
+func StartGitHubConnection(ctx facade.ContextWithUser, request dto4spaceus.SpaceRequest) (StartGitHubConnectionResponse, error) {
+	if err := request.Validate(); err != nil {
+		return StartGitHubConnectionResponse{}, err
+	}
+	userID := ctx.User().GetUserID()
+	if userID == "" {
+		return StartGitHubConnectionResponse{}, fmt.Errorf("%w: no current user", facade.ErrUnauthorized)
+	}
+	if err := requireSpaceAdmin(ctx, request, userID); err != nil {
+		return StartGitHubConnectionResponse{}, err
+	}
+	service, err := newGitHubConnectionService(ctx)
+	if err != nil {
+		return StartGitHubConnectionResponse{}, err
+	}
+	started, err := service.Start(ctx, onboarding4ovdb.StartRequest{
+		ApplicationID: SneatAppApplicationID, UserID: userID, SpaceID: string(request.SpaceID),
+	})
+	if err != nil {
+		return StartGitHubConnectionResponse{}, err
+	}
+	authorizationURL, err := githubInstallURL(started.State)
+	if err != nil {
+		return StartGitHubConnectionResponse{}, err
+	}
+	return StartGitHubConnectionResponse{
+		AuthorizationURL: authorizationURL, State: started.State, ExpiresAt: started.ExpiresAt,
+	}, nil
+}
+
+func CompleteGitHubConnection(ctx facade.ContextWithUser, request CompleteGitHubConnectionRequest) (GitHubConnectionResponse, error) {
+	if err := request.Validate(); err != nil {
+		return GitHubConnectionResponse{}, err
+	}
+	userID := ctx.User().GetUserID()
+	if userID == "" {
+		return GitHubConnectionResponse{}, fmt.Errorf("%w: no current user", facade.ErrUnauthorized)
+	}
+	service, err := newGitHubConnectionService(ctx)
+	if err != nil {
+		return GitHubConnectionResponse{}, err
+	}
+	connection, err := service.Complete(ctx, onboarding4ovdb.CompleteRequest{
+		ApplicationID: SneatAppApplicationID, UserID: userID,
+		State: request.State, OAuthCode: request.Code, InstallationID: request.InstallationID,
+		Owner: request.Owner, Repository: request.Repository,
+	})
+	return GitHubConnectionResponse{Connection: connection}, err
+}
+
+func RefreshGitHubConnection(ctx facade.ContextWithUser, request RefreshGitHubConnectionRequest) (GitHubConnectionResponse, error) {
+	if err := request.Validate(); err != nil {
+		return GitHubConnectionResponse{}, err
+	}
+	userID := ctx.User().GetUserID()
+	if userID == "" {
+		return GitHubConnectionResponse{}, fmt.Errorf("%w: no current user", facade.ErrUnauthorized)
+	}
+	if err := requireSpaceAdmin(ctx, request.SpaceRequest, userID); err != nil {
+		return GitHubConnectionResponse{}, err
+	}
+	service, err := newGitHubConnectionService(ctx)
+	if err != nil {
+		return GitHubConnectionResponse{}, err
+	}
+	connection, err := service.Refresh(ctx, onboarding4ovdb.RefreshRequest{
+		ApplicationID: SneatAppApplicationID, SpaceID: string(request.SpaceID), ConnectionID: request.ConnectionID,
+	})
+	return GitHubConnectionResponse{Connection: connection}, err
+}
+
+func requireSpaceAdmin(ctx facade.ContextWithUser, request dto4spaceus.SpaceRequest, userID string) error {
+	return runReadonlyOvdbSpaceWorker(ctx, ctx.User(), request,
+		func(ctx context.Context, tx dal.ReadTransaction, _ *dal4ovdb.OvdbSpaceWorkerParams) error {
+			return checkUserIsSpaceAdmin(ctx, tx, request.SpaceID, userID)
+		})
+}
+
+func defaultGitHubConnectionService(ctx context.Context) (*onboarding4ovdb.Service, error) {
+	db, err := facade.GetSneatDB(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("get control-plane database: %w", err)
+	}
+	store, err := dal4ovdb.NewConnectionStore(db)
+	if err != nil {
+		return nil, err
+	}
+	verifier, err := token4ovdb.NewInstallationVerifierFromEnv()
+	if err != nil {
+		return nil, fmt.Errorf("configure GitHub installation verifier: %w", err)
+	}
+	if verifier == nil {
+		return nil, errors.New("GitHub installation verifier is not configured")
+	}
+	minter, err := token4ovdb.NewMinterFromEnv()
+	if err != nil {
+		return nil, fmt.Errorf("configure GitHub installation token minter: %w", err)
+	}
+	provider, err := onboarding4ovdb.NewGitHubProvider(minter, nil, "")
+	if err != nil {
+		return nil, err
+	}
+	return onboarding4ovdb.NewService(store, store, verifier, provider, onboarding4ovdb.InGitDBCLIVersion)
+}
+
+func githubInstallURL(state string) (string, error) {
+	raw := strings.TrimSpace(os.Getenv(const4ovdb.EnvGitHubAppInstallURL))
+	if raw == "" {
+		return "", fmt.Errorf("environment variable %s is not set", const4ovdb.EnvGitHubAppInstallURL)
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+		return "", fmt.Errorf("environment variable %s must be an absolute HTTPS URL", const4ovdb.EnvGitHubAppInstallURL)
+	}
+	query := parsed.Query()
+	query.Set("state", state)
+	parsed.RawQuery = query.Encode()
+	return parsed.String(), nil
+}
