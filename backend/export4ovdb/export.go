@@ -245,10 +245,6 @@ func (s *Service) Refresh(ctx context.Context, r Request, exportID string) (*Rec
 		old, err = s.Store.GetByIdempotency(ctx, r.ApplicationID, r.ConnectionID, r.SpaceID, r.IdempotencyKey)
 	}
 	if err != nil {
-		if errors.Is(err, ErrExportDisconnected) {
-			_, _ = s.Store.UpdateExport(ctx, old.ID, func(dst *Receipt) error { dst.State = StateDisconnected; return nil })
-			return nil, err
-		}
 		return nil, err
 	}
 	if old.ApplicationID != r.ApplicationID || old.SpaceID != r.SpaceID {
@@ -256,8 +252,12 @@ func (s *Service) Refresh(ctx context.Context, r Request, exportID string) (*Rec
 	}
 	updated, err := s.Provider.RefreshExport(ctx, old)
 	if err != nil {
-		if errors.Is(err, ErrExportConflict) {
-			_, _ = s.Store.UpdateExport(ctx, old.ID, func(dst *Receipt) error { dst.State = StateFailed; return nil })
+		if errors.Is(err, ErrExportDisconnected) || errors.Is(err, ErrExportConflict) {
+			state := StateFailed
+			if errors.Is(err, ErrExportDisconnected) {
+				state = StateDisconnected
+			}
+			_, _ = s.Store.UpdateExport(ctx, old.ID, func(dst *Receipt) error { dst.State = state; return nil })
 		}
 		return nil, err
 	}

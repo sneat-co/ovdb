@@ -176,6 +176,15 @@ func TestServiceRefreshProviderConflictPreservesFailureState(t *testing.T) {
 	}
 }
 
+func TestServiceRefreshProviderDriftPersistsDisconnected(t *testing.T) {
+	st := &fakeStore{r: &Receipt{ID: "a:c:s", ApplicationID: "a", ConnectionID: "c", SpaceID: "s", State: StateReadyToMerge}}
+	svc := &Service{Store: st, Provider: disconnectedProvider{}}
+	_, err := svc.Refresh(context.Background(), Request{ApplicationID: "a", ConnectionID: "c", SpaceID: "s"}, "")
+	if !errors.Is(err, ErrExportDisconnected) || st.r.State != StateDisconnected {
+		t.Fatalf("provider drift must persist disconnected: receipt=%+v err=%v", st.r, err)
+	}
+}
+
 type conflictProvider struct{}
 
 func (conflictProvider) CreateExport(context.Context, *connection4ovdb.Connection, Snapshot, string) (Receipt, error) {

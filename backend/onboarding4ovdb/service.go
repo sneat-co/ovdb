@@ -17,13 +17,11 @@ import (
 
 const defaultSessionTTL = 10 * time.Minute
 
-// InstallationVerifier proves the callback user controls the selected GitHub
-// App installation and repository. The OAuth user token remains internal to the
-// concrete verifier and is never returned to this service.
+var ErrAdminAuthorizationUnavailable = errors.New("space admin authorization is not configured")
+
+// InstallationVerifier resolves the callback user to exactly one private
+// repository. The OAuth user token remains internal to the concrete verifier.
 type InstallationVerifier interface {
-	VerifyUserControlsInstallation(ctx context.Context, code string, installationID int64, repo string) error
-}
-type RepositoryResolver interface {
 	ResolveSinglePrivateRepository(context.Context, string) (connection4ovdb.ResolvedRepository, error)
 }
 
@@ -53,7 +51,7 @@ func NewService(
 	ingitdbCLIVersion string,
 ) (*Service, error) {
 	if sessions == nil || connections == nil || verifier == nil || provider == nil {
-		return nil, errors.New("session store, connection store, installation verifier, and provider are required")
+		return nil, errors.New("session store, connection store, repository resolver, and provider are required")
 	}
 	if !cliVersion.MatchString(ingitdbCLIVersion) {
 		return nil, errors.New("a pinned InGitDB CLI version is required")
@@ -106,13 +104,10 @@ func (s *Service) Start(ctx context.Context, request StartRequest) (StartResult,
 }
 
 type CompleteRequest struct {
-	ApplicationID  string
-	UserID         string
-	State          string
-	OAuthCode      string
-	InstallationID int64
-	Owner          string
-	Repository     string
+	ApplicationID string
+	UserID        string
+	State         string
+	OAuthCode     string
 }
 
 func (s *Service) Complete(ctx context.Context, request CompleteRequest) (*connection4ovdb.Connection, error) {
@@ -121,9 +116,6 @@ func (s *Service) Complete(ctx context.Context, request CompleteRequest) (*conne
 	}
 	if strings.TrimSpace(request.OAuthCode) == "" {
 		return nil, errors.New("OAuth code is required")
-	}
-	if strings.Contains(request.Owner, "/") || strings.Contains(request.Repository, "/") {
-		return nil, errors.New("repository owner and name must be individual path segments")
 	}
 	sessionID, nonce, err := parseState(request.State)
 	if err != nil {
@@ -138,37 +130,27 @@ func (s *Service) Complete(ctx context.Context, request CompleteRequest) (*conne
 	if err = session.Validate(); err != nil {
 		return nil, fmt.Errorf("stored connection session is invalid: %w", err)
 	}
-	if s.AuthorizeSpaceAdmin != nil {
-		if err := s.AuthorizeSpaceAdmin(ctx, session.SpaceID, request.UserID); err != nil {
-			return nil, fmt.Errorf("recheck Space admin: %w", err)
-		}
+	if s.AuthorizeSpaceAdmin == nil {
+		return nil, ErrAdminAuthorizationUnavailable
 	}
-	resolvedByCallback := false
-	if resolver, ok := s.verifier.(RepositoryResolver); ok {
-		resolved, resolveErr := resolver.ResolveSinglePrivateRepository(ctx, request.OAuthCode)
-		if resolveErr != nil {
-			return nil, fmt.Errorf("resolve callback repository: %w", resolveErr)
-		}
-		request.InstallationID, request.Owner, request.Repository = resolved.InstallationID, resolved.Owner, resolved.Name
-		resolvedByCallback = true
+	if err := s.AuthorizeSpaceAdmin(ctx, session.SpaceID, request.UserID); err != nil {
+		return nil, fmt.Errorf("recheck Space admin: %w", err)
 	}
-	if request.InstallationID <= 0 || strings.TrimSpace(request.Owner) == "" || strings.TrimSpace(request.Repository) == "" {
+	resolved, resolveErr := s.verifier.ResolveSinglePrivateRepository(ctx, request.OAuthCode)
+	if resolveErr != nil {
+		return nil, fmt.Errorf("resolve callback repository: %w", resolveErr)
+	}
+	if resolved.InstallationID <= 0 || resolved.RepositoryID <= 0 || strings.TrimSpace(resolved.Owner) == "" || strings.TrimSpace(resolved.Name) == "" {
 		return nil, errors.New("resolved installation and repository are required")
 	}
-	fullName := request.Owner + "/" + request.Repository
-	if !resolvedByCallback {
-		if err = s.verifier.VerifyUserControlsInstallation(ctx, request.OAuthCode, request.InstallationID, fullName); err != nil {
-			return nil, fmt.Errorf("verify GitHub installation control: %w", err)
-		}
-	}
-	repository, err := s.provider.InspectRepository(ctx, request.InstallationID, request.Owner, request.Repository)
+	repository, err := s.provider.InspectRepository(ctx, resolved.InstallationID, resolved.Owner, resolved.Name)
 	if err != nil {
 		return nil, fmt.Errorf("inspect verified repository: %w", err)
 	}
 	connectionID := repositoryConnectionID(session.ApplicationID, repository.RepositoryID)
 	candidate := &connection4ovdb.Connection{
 		ID: connectionID, ApplicationID: session.ApplicationID, CreatedByUserID: session.UserID,
-		InstallationID: request.InstallationID, RepositoryID: repository.RepositoryID,
+		InstallationID: resolved.InstallationID, RepositoryID: repository.RepositoryID,
 		Owner: repository.Owner, Name: repository.Repository, Branch: repository.DefaultBranch,
 		SpaceIDs:   []string{session.SpaceID},
 		Onboarding: connection4ovdb.Onboarding{State: connection4ovdb.OnboardingPending, BaseHeadSHA: repository.BaseHeadSHA, StartedAt: now},
@@ -188,7 +170,7 @@ func (s *Service) Complete(ctx context.Context, request CompleteRequest) (*conne
 		return nil, fmt.Errorf("ensure pending repository connection: %w", err)
 	}
 	if !created {
-		if connection.Onboarding.State != connection4ovdb.OnboardingFailed {
+		if connection.Onboarding.State != connection4ovdb.OnboardingFailed && connection.Onboarding.State != connection4ovdb.OnboardingClosedUnmerged && connection.Onboarding.State != connection4ovdb.OnboardingDisconnected {
 			return connection, nil
 		}
 		retryAt := s.now().UTC()
