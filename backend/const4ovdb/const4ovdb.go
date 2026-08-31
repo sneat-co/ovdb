@@ -46,4 +46,16 @@ const (
 	// EnvGitHubAppInstallURL is the selected-repository installation URL shown
 	// to users. The backend appends the one-time state query parameter.
 	EnvGitHubAppInstallURL = "OVDB_GITHUB_APP_INSTALL_URL"
+
+	// EnvDeviceAuthPepper is a base64-encoded random value used to derive
+	// non-enumerable Firestore lookup ids for device codes and access tokens.
+	EnvDeviceAuthPepper = "OVDB_DEVICE_AUTH_PEPPER"
+
+	// EnvDeviceAuthProxySecret authenticates the Cloudflare public facade to
+	// the otherwise internal device authorization HTTP handlers.
+	EnvDeviceAuthProxySecret = "OVDB_DEVICE_AUTH_PROXY_SECRET"
+
+	// EnvDeviceAuthPublicOrigin optionally overrides the browser verification
+	// origin. Production defaults to https://cloud.openvaultdb.com.
+	EnvDeviceAuthPublicOrigin = "OVDB_DEVICE_AUTH_PUBLIC_ORIGIN"
 )
