@@ -8,7 +8,16 @@ import (
 
 // RegisterHttpRoutes registers OVDB routes.
 func RegisterHttpRoutes(handle extension.HTTPHandleFunc) {
-	// OpenVaultDB selected-repository connection and data-free onboarding.
+	// OAuth 2.0 device authorization endpoints. cloud.openvaultdb.com exposes
+	// the stable public paths and proxies these backend-owned handlers.
+	handle(http.MethodPost, "/v0/ovdb/device_auth/code", httpPostDeviceAuthorizationCode)
+	handle(http.MethodPost, "/v0/ovdb/device_auth/token", httpPostDeviceAuthorizationToken)
+	handle(http.MethodGet, "/v0/ovdb/device_auth/userinfo", httpGetDeviceAuthorizationUserInfo)
+	handle(http.MethodPost, "/v0/ovdb/device_auth/revoke", httpPostDeviceAuthorizationRevoke)
+	handle(http.MethodGet, "/v0/ovdb/device_auth/preview", httpGetDeviceAuthorizationPreview)
+	handle(http.MethodPost, "/v0/ovdb/device_auth/decision", httpPostDeviceAuthorizationDecision)
+
+	// OpenVaultDB Cloud selected-repository connection and data-free onboarding.
 	handle(http.MethodPost, "/v0/ovdb/github_connection/start", httpPostStartGitHubConnection)
 	handle(http.MethodPost, "/v0/ovdb/github_connection/restart", httpPostStartGitHubConnection)
 	handle(http.MethodPost, "/v0/ovdb/github_connection/complete", httpPostCompleteGitHubConnection)

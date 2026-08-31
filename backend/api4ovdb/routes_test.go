@@ -13,6 +13,12 @@ func TestRegisterHttpRoutes(t *testing.T) {
 	})
 
 	expected := []routeKey{
+		{http.MethodPost, "/v0/ovdb/device_auth/code"},
+		{http.MethodPost, "/v0/ovdb/device_auth/token"},
+		{http.MethodGet, "/v0/ovdb/device_auth/userinfo"},
+		{http.MethodPost, "/v0/ovdb/device_auth/revoke"},
+		{http.MethodGet, "/v0/ovdb/device_auth/preview"},
+		{http.MethodPost, "/v0/ovdb/device_auth/decision"},
 		{http.MethodPost, "/v0/ovdb/github_connection/start"},
 		{http.MethodPost, "/v0/ovdb/github_connection/restart"},
 		{http.MethodPost, "/v0/ovdb/github_connection/complete"},
