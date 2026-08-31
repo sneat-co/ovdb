@@ -131,6 +131,21 @@ func TestGitHubProviderValidationAndTokenFailures(t *testing.T) {
 		t.Fatal("expected token failure")
 	}
 }
+func TestGitHubProviderRefreshRejectsVisibilityDrift(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/repos/o/r") {
+			_, _ = w.Write([]byte(`{"id":2,"private":false}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+	p, _ := NewGitHubProvider(func(context.Context, int64, string, map[string]string) (string, error) { return "token", nil }, srv.Client(), srv.URL)
+	_, err := p.RefreshExport(context.Background(), &Receipt{InstallationID: 1, RepositoryID: 2, Owner: "o", Repository: "r", Branch: "main", PRNumber: 1, ExportHeadSHA: "h"})
+	if !errors.Is(err, ErrExportConflict) {
+		t.Fatalf("expected visibility conflict, got %v", err)
+	}
+}
 
 func TestGitHubProviderCreateExportUsesOneCommitAndPreservesBase(t *testing.T) {
 	var commits, refs int

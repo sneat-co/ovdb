@@ -28,6 +28,7 @@ type State string
 
 const (
 	StateCreating       State = "creating"
+	StateDisconnected   State = "disconnected"
 	StateReadyToMerge   State = "ready_to_merge"
 	StateChecksFailed   State = "checks_failed"
 	StateClosedUnmerged State = "closed_unmerged"
@@ -75,11 +76,13 @@ type Receipt struct {
 	PRNumber        int                             `json:"prNumber,omitempty" firestore:"prNumber,omitempty"`
 	PRURL           string                          `json:"prUrl,omitempty" firestore:"prUrl,omitempty"`
 	CheckedHeadSHA  string                          `json:"checkedHeadSha,omitempty" firestore:"checkedHeadSha,omitempty"`
+	ManagedPath     string                          `json:"managedPath" firestore:"managedPath"`
 	CheckConclusion connection4ovdb.CheckConclusion `json:"checkConclusion,omitempty" firestore:"checkConclusion,omitempty"`
 	MergeCommitSHA  string                          `json:"mergeCommitSha,omitempty" firestore:"mergeCommitSha,omitempty"`
 	State           State                           `json:"state" firestore:"state"`
 	CreatedAt       time.Time                       `json:"createdAt" firestore:"createdAt"`
 	UpdatedAt       time.Time                       `json:"updatedAt" firestore:"updatedAt"`
+	CompletedAt     time.Time                       `json:"completedAt,omitempty" firestore:"completedAt,omitempty"`
 }
 
 func (r Request) Validate() error {
@@ -211,6 +214,7 @@ func (s *Service) Start(ctx context.Context, r Request) (*Receipt, error) {
 	receipt.IdempotencyKey = r.IdempotencyKey
 	receipt.SourceRevision = snap.SourceRevision
 	receipt.SchemaIdentity = snap.SchemaIdentity
+	receipt.ManagedPath = "sneat/spaces/" + r.SpaceID + "/"
 	receipt.CreatedAt = now
 	receipt.UpdatedAt = now
 	if _, err = s.Store.UpdateExport(ctx, reserved.ID, func(dst *Receipt) error { *dst = receipt; return nil }); err != nil {
@@ -243,6 +247,9 @@ func (s *Service) Refresh(ctx context.Context, r Request, exportID string) (*Rec
 	}
 	updated, err := s.Provider.RefreshExport(ctx, old)
 	if err != nil {
+		if errors.Is(err, ErrExportConflict) {
+			_, _ = s.Store.UpdateExport(ctx, old.ID, func(dst *Receipt) error { dst.State = StateFailed; return nil })
+		}
 		return nil, err
 	}
 	return s.Store.UpdateExport(ctx, old.ID, func(dst *Receipt) error { *dst = updated; dst.ID = old.ID; dst.UpdatedAt = time.Now(); return nil })

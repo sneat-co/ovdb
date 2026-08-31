@@ -2,6 +2,7 @@ package facade4ovdb
 
 import (
 	"context"
+	"fmt"
 	"github.com/sneat-co/ovdb/backend/connection4ovdb"
 	"github.com/sneat-co/ovdb/backend/dal4ovdb"
 	"github.com/sneat-co/ovdb/backend/export4ovdb"
@@ -39,6 +40,9 @@ func StartGitHubExport(ctx facade.ContextWithUser, r StartGitHubExportRequest) (
 	if err := r.Validate(); err != nil {
 		return GitHubExportResponse{}, err
 	}
+	if ctx.User().GetUserID() == "" {
+		return GitHubExportResponse{}, fmt.Errorf("%w: no current user", facade.ErrUnauthorized)
+	}
 	if err := requireSpaceAdmin(ctx, r.SpaceRequest, ctx.User().GetUserID()); err != nil {
 		return GitHubExportResponse{}, err
 	}
@@ -56,6 +60,9 @@ func StartGitHubExport(ctx facade.ContextWithUser, r StartGitHubExportRequest) (
 func RefreshGitHubExport(ctx facade.ContextWithUser, r StatusGitHubExportRequest) (GitHubExportResponse, error) {
 	if err := r.Validate(); err != nil {
 		return GitHubExportResponse{}, err
+	}
+	if ctx.User().GetUserID() == "" {
+		return GitHubExportResponse{}, fmt.Errorf("%w: no current user", facade.ErrUnauthorized)
 	}
 	if err := requireSpaceAdmin(ctx, r.SpaceRequest, ctx.User().GetUserID()); err != nil {
 		return GitHubExportResponse{}, err

@@ -128,7 +128,10 @@ func (p *GitHubProvider) CreateExport(ctx context.Context, c *connection4ovdb.Co
 		}
 		return Receipt{}, fmt.Errorf("open export pull request: %w", err)
 	}
-	state, checkConclusion, checkedHead := observeExportCheck(ctx, client, c.Owner, repo, head)
+	state, checkConclusion, checkedHead, checkErr := observeExportCheck(ctx, client, c.Owner, repo, head)
+	if checkErr != nil {
+		return Receipt{}, checkErr
+	}
 	return Receipt{RepositoryID: c.RepositoryID, InstallationID: c.InstallationID, Owner: c.Owner, Repository: c.Name, Branch: c.Branch, BaseHeadSHA: base, ExportBranch: branch, ExportHeadSHA: head, PRNumber: pr.GetNumber(), PRURL: pr.GetHTMLURL(), CheckedHeadSHA: checkedHead, CheckConclusion: checkConclusion, State: state}, nil
 }
 
@@ -190,31 +193,37 @@ func (p *GitHubProvider) RefreshExport(ctx context.Context, r *Receipt) (Receipt
 	if r.BaseHeadSHA != "" && defaultHead != r.BaseHeadSHA {
 		return *r, fmt.Errorf("%w: default branch advanced", ErrExportConflict)
 	}
-	state, conclusion, checked := observeExportCheck(ctx, client, r.Owner, r.Repository, r.ExportHeadSHA)
+	state, conclusion, checked, checkErr := observeExportCheck(ctx, client, r.Owner, r.Repository, r.ExportHeadSHA)
+	if checkErr != nil {
+		return *r, fmt.Errorf("read export checks: %w", checkErr)
+	}
 	r.State, r.CheckConclusion, r.CheckedHeadSHA = state, conclusion, checked
 	return *r, nil
 }
-func observeExportCheck(ctx context.Context, client *github.Client, owner, repo, head string) (State, connection4ovdb.CheckConclusion, string) {
+func observeExportCheck(ctx context.Context, client *github.Client, owner, repo, head string) (State, connection4ovdb.CheckConclusion, string, error) {
 	name := "Validate repository"
 	appID := int64(15368)
 	checks, _, err := client.Checks.ListCheckRunsForRef(ctx, owner, repo, head, &github.ListCheckRunsOptions{CheckName: github.Ptr(name), AppID: &appID})
-	if err != nil || checks.GetTotal() == 0 {
-		return StateCreating, "", ""
+	if err != nil {
+		return StateCreating, "", "", err
+	}
+	if checks.GetTotal() == 0 {
+		return StateCreating, "", "", nil
 	}
 	for _, run := range checks.CheckRuns {
 		if run.GetHeadSHA() != head {
 			continue
 		}
 		if run.GetStatus() != "completed" {
-			return StateCreating, connection4ovdb.CheckActionRequired, head
+			return StateCreating, connection4ovdb.CheckActionRequired, head, nil
 		}
 		conclusion := connection4ovdb.CheckConclusion(run.GetConclusion())
 		if conclusion != connection4ovdb.CheckSuccess {
-			return StateChecksFailed, conclusion, head
+			return StateChecksFailed, conclusion, head, nil
 		}
-		return StateReadyToMerge, conclusion, head
+		return StateReadyToMerge, conclusion, head, nil
 	}
-	return StateCreating, "", ""
+	return StateCreating, "", "", nil
 }
 func safeBranch(space, key string) string {
 	digest := sha256.Sum256([]byte(space + "\x00" + key))

@@ -12,6 +12,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/sneat-co/ovdb/backend/connection4ovdb"
+	"github.com/sneat-co/ovdb/backend/export4ovdb"
 )
 
 type connectionStoreFakeDB struct {
@@ -49,6 +50,9 @@ func (f *connectionStoreFakeDB) get(r record.Record) error {
 		stored := value.(*connection4ovdb.Session)
 		*target = *stored
 		target.NonceHash = append([]byte(nil), stored.NonceHash...)
+	case *export4ovdb.Receipt:
+		stored := value.(*export4ovdb.Receipt)
+		*target = *stored
 	default:
 		return fmt.Errorf("unsupported fake read type %T", target)
 	}
@@ -66,6 +70,9 @@ func (f *connectionStoreFakeDB) set(r record.Record) error {
 	case *connection4ovdb.Session:
 		copy := *source
 		copy.NonceHash = append([]byte(nil), source.NonceHash...)
+		f.values[r.Key().String()] = &copy
+	case *export4ovdb.Receipt:
+		copy := *source
 		f.values[r.Key().String()] = &copy
 	default:
 		return fmt.Errorf("unsupported fake write type %T", source)

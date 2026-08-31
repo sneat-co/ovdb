@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"github.com/sneat-co/ovdb/backend/connection4ovdb"
+	"strings"
 	"testing"
 )
 
@@ -19,6 +20,33 @@ func TestSnapshotRejectsUnsafeAndDuplicatePaths(t *testing.T) {
 		if err := s.Validate(); err == nil {
 			t.Fatal("expected invalid snapshot")
 		}
+	}
+}
+func TestExportValidationAndHelpers(t *testing.T) {
+	for _, r := range []Request{{}, {ApplicationID: "a", ConnectionID: "c", SpaceID: "s"}, {ApplicationID: "a", ConnectionID: "c", SpaceID: "../s", IdempotencyKey: "k"}} {
+		if err := r.Validate(); err == nil {
+			t.Fatal("expected request validation error")
+		}
+	}
+	if contains([]string{"a"}, "b") {
+		t.Fatal("unexpected membership")
+	}
+	if nowUTC(nil).IsZero() {
+		t.Fatal("clock returned zero")
+	}
+}
+func TestServiceRejectsConnectionNotReadyAndReaderFailure(t *testing.T) {
+	base := &connection4ovdb.Connection{ID: "c", ApplicationID: "a", CreatedByUserID: "u", InstallationID: 1, RepositoryID: 1, Owner: "o", Name: "r", Branch: "main", SpaceIDs: []string{"s"}, Onboarding: connection4ovdb.Onboarding{State: connection4ovdb.OnboardingFailed}}
+	svc := &Service{Connections: fakeConn{base}, Store: &fakeStore{}, Reader: fakeReader{Snapshot{SchemaIdentity: SneatAppSpaceExportProfile}}, Provider: fakeProvider{}}
+	if _, err := svc.Start(context.Background(), Request{ApplicationID: "a", ConnectionID: "c", SpaceID: "s", IdempotencyKey: "k"}); err == nil {
+		t.Fatal("expected not-ready error")
+	}
+}
+func TestSafeBranchIsBoundedAndDistinct(t *testing.T) {
+	a := safeBranch(strings.Repeat("x", 100), "a")
+	b := safeBranch(strings.Repeat("x", 100), "b")
+	if len(a) > 57 || a == b {
+		t.Fatalf("branches a=%q b=%q", a, b)
 	}
 }
 
@@ -57,6 +85,14 @@ func (f fakeReader) ReadCompleteSpaceSnapshot(context.Context, string) (Snapshot
 }
 
 type fakeProvider struct{}
+type failingProvider struct{}
+
+func (failingProvider) CreateExport(context.Context, *connection4ovdb.Connection, Snapshot, string) (Receipt, error) {
+	return Receipt{}, errors.New("provider failed")
+}
+func (failingProvider) RefreshExport(context.Context, *Receipt) (Receipt, error) {
+	return Receipt{}, errors.New("provider failed")
+}
 
 func (fakeProvider) CreateExport(context.Context, *connection4ovdb.Connection, Snapshot, string) (Receipt, error) {
 	return Receipt{State: StateReadyToMerge}, nil
@@ -94,6 +130,31 @@ func TestServiceRefreshColdLookupAndIdentityErrors(t *testing.T) {
 	}
 	if _, err = svc.Refresh(context.Background(), Request{ApplicationID: "other", ConnectionID: "c", SpaceID: "s"}, "id"); err == nil {
 		t.Fatal("expected identity mismatch")
+	}
+}
+func TestServiceRefreshProviderConflictPreservesFailureState(t *testing.T) {
+	st := &fakeStore{r: &Receipt{ID: "a:c:s", ApplicationID: "a", ConnectionID: "c", SpaceID: "s", State: StateReadyToMerge}}
+	svc := &Service{Store: st, Provider: conflictProvider{}}
+	_, err := svc.Refresh(context.Background(), Request{ApplicationID: "a", ConnectionID: "c", SpaceID: "s"}, "")
+	if !errors.Is(err, ErrExportConflict) || st.r.State != StateFailed {
+		t.Fatalf("err=%v receipt=%+v", err, st.r)
+	}
+}
+
+type conflictProvider struct{}
+
+func (conflictProvider) CreateExport(context.Context, *connection4ovdb.Connection, Snapshot, string) (Receipt, error) {
+	return Receipt{}, nil
+}
+func (conflictProvider) RefreshExport(context.Context, *Receipt) (Receipt, error) {
+	return Receipt{}, ErrExportConflict
+}
+func TestServiceMarksReservationFailedWhenProviderFails(t *testing.T) {
+	base := &connection4ovdb.Connection{ID: "c", ApplicationID: "a", CreatedByUserID: "u", InstallationID: 1, RepositoryID: 1, Owner: "o", Name: "r", Branch: "main", SpaceIDs: []string{"s"}, Onboarding: connection4ovdb.Onboarding{State: connection4ovdb.OnboardingReady, ProfilePreexisting: true, DefaultHeadSHA: "x", CheckedHeadSHA: "x", CheckConclusion: connection4ovdb.CheckSuccess}}
+	st := &fakeStore{}
+	svc := &Service{Connections: fakeConn{base}, Store: st, Reader: fakeReader{Snapshot{SchemaIdentity: SneatAppSpaceExportProfile, Files: []File{{Path: "sneat/spaces/s/a"}}}}, Provider: failingProvider{}}
+	if _, err := svc.Start(context.Background(), Request{ApplicationID: "a", ConnectionID: "c", SpaceID: "s", IdempotencyKey: "k"}); err == nil || st.r.State != StateFailed {
+		t.Fatalf("err=%v receipt=%+v", err, st.r)
 	}
 }
 func TestServiceStartRequiresReadyConnectionAndReplays(t *testing.T) {
