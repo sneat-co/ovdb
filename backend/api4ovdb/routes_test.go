@@ -16,6 +16,8 @@ func TestRegisterHttpRoutes(t *testing.T) {
 		{http.MethodPost, "/v0/ovdb/github_connection/start"},
 		{http.MethodPost, "/v0/ovdb/github_connection/complete"},
 		{http.MethodPost, "/v0/ovdb/github_connection/status"},
+		{http.MethodPost, "/v0/ovdb/github_export/start"},
+		{http.MethodPost, "/v0/ovdb/github_export/status"},
 		{http.MethodPost, "/v0/ovdb/set_github_grant"},
 		{http.MethodGet, "/v0/ovdb/github_grant"},
 		{http.MethodPost, "/v0/ovdb/revoke_github_grant"},
