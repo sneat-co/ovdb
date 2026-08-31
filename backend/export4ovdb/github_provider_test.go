@@ -99,6 +99,31 @@ func TestGitHubProviderRefreshRejectsStaleHeads(t *testing.T) {
 	}
 }
 
+func TestGitHubProviderValidationAndTokenFailures(t *testing.T) {
+	if _, err := NewGitHubProvider(nil, nil, ""); err == nil {
+		t.Fatal("expected missing token source error")
+	}
+	p, err := NewGitHubProvider(func(context.Context, int64, string, map[string]string) (string, error) {
+		return "", errors.New("mint failed")
+	}, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = p.CreateExport(context.Background(), nil, Snapshot{}, ""); err == nil {
+		t.Fatal("expected connection validation")
+	}
+	if _, err = p.RefreshExport(context.Background(), nil); !errors.Is(err, ErrExportNotFound) {
+		t.Fatalf("nil receipt: %v", err)
+	}
+	if _, err = p.RefreshExport(context.Background(), &Receipt{InstallationID: 1, Owner: "o", Repository: "r"}); err == nil {
+		t.Fatal("expected receipt identity validation")
+	}
+	c := &connection4ovdb.Connection{InstallationID: 1, Owner: "o", Name: "r", Branch: "main"}
+	if _, err = p.CreateExport(context.Background(), c, Snapshot{SpaceID: "s", SchemaIdentity: SneatAppSpaceExportProfile}, "k"); err == nil {
+		t.Fatal("expected token failure")
+	}
+}
+
 func TestGitHubProviderCreateExportUsesOneCommitAndPreservesBase(t *testing.T) {
 	var commits, refs int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

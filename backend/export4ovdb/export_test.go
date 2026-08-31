@@ -64,6 +64,38 @@ func (fakeProvider) CreateExport(context.Context, *connection4ovdb.Connection, S
 func (fakeProvider) RefreshExport(context.Context, *Receipt) (Receipt, error) {
 	return Receipt{State: StateMerged}, nil
 }
+
+func TestServiceRejectsUnavailableAndInvalidStarts(t *testing.T) {
+	base := &connection4ovdb.Connection{ID: "c", ApplicationID: "a", CreatedByUserID: "u", InstallationID: 1, RepositoryID: 1, Owner: "o", Name: "r", Branch: "main", SpaceIDs: []string{"s"}, Onboarding: connection4ovdb.Onboarding{State: connection4ovdb.OnboardingReady, ProfilePreexisting: true, DefaultHeadSHA: "x", CheckedHeadSHA: "x", CheckConclusion: connection4ovdb.CheckSuccess}}
+	newService := func(reader SnapshotReader, provider Provider) *Service {
+		return &Service{Connections: fakeConn{base}, Store: &fakeStore{}, Reader: reader, Provider: provider}
+	}
+	r := Request{ApplicationID: "a", ConnectionID: "c", SpaceID: "s", IdempotencyKey: "k"}
+	if _, err := (&Service{}).Start(context.Background(), r); !errors.Is(err, ErrSnapshotReaderUnavailable) {
+		t.Fatalf("missing wiring: %v", err)
+	}
+	if _, err := newService(nil, fakeProvider{}).Start(context.Background(), r); !errors.Is(err, ErrSnapshotReaderUnavailable) {
+		t.Fatalf("missing reader: %v", err)
+	}
+	if _, err := newService(fakeReader{Snapshot{SchemaIdentity: SneatAppSpaceExportProfile, Files: []File{{Path: "other/x"}}}}, fakeProvider{}).Start(context.Background(), r); err == nil {
+		t.Fatal("expected invalid snapshot")
+	}
+	if _, err := newService(fakeReader{Snapshot{SchemaIdentity: SneatAppSpaceExportProfile, Files: []File{{Path: "sneat/spaces/s/a"}}}}, nil).Start(context.Background(), r); !errors.Is(err, ErrSnapshotReaderUnavailable) {
+		t.Fatalf("missing provider: %v", err)
+	}
+}
+
+func TestServiceRefreshColdLookupAndIdentityErrors(t *testing.T) {
+	st := &fakeStore{r: &Receipt{ID: "id", ApplicationID: "a", ConnectionID: "c", SpaceID: "s", State: StateReadyToMerge}}
+	svc := &Service{Store: st, Provider: fakeProvider{}}
+	got, err := svc.Refresh(context.Background(), Request{ApplicationID: "a", ConnectionID: "c", SpaceID: "s"}, "")
+	if err != nil || got.State != StateMerged {
+		t.Fatalf("cold refresh: %+v %v", got, err)
+	}
+	if _, err = svc.Refresh(context.Background(), Request{ApplicationID: "other", ConnectionID: "c", SpaceID: "s"}, "id"); err == nil {
+		t.Fatal("expected identity mismatch")
+	}
+}
 func TestServiceStartRequiresReadyConnectionAndReplays(t *testing.T) {
 	base := &connection4ovdb.Connection{ID: "c", ApplicationID: "a", CreatedByUserID: "u", InstallationID: 1, RepositoryID: 1, Owner: "o", Name: "r", Branch: "main", SpaceIDs: []string{"s"}, Onboarding: connection4ovdb.Onboarding{State: connection4ovdb.OnboardingReady, ProfilePreexisting: true, DefaultHeadSHA: "x", CheckedHeadSHA: "x", CheckConclusion: connection4ovdb.CheckSuccess}}
 	st := &fakeStore{}
