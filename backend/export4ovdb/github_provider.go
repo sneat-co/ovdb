@@ -2,6 +2,8 @@ package export4ovdb
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -33,7 +35,7 @@ func NewGitHubProvider(minter TokenSource, client *http.Client, baseURL string) 
 }
 
 func (p *GitHubProvider) client(ctx context.Context, c *connection4ovdb.Connection) (*github.Client, error) {
-	token, err := p.Minter(ctx, c.InstallationID, c.Owner+"/"+c.Name, map[string]string{"contents": "write"})
+	token, err := p.Minter(ctx, c.InstallationID, c.Owner+"/"+c.Name, map[string]string{"contents": "write", "pull_requests": "write"})
 	if err != nil {
 		return nil, fmt.Errorf("mint export installation token: %w", err)
 	}
@@ -118,12 +120,16 @@ func (p *GitHubProvider) CreateExport(ctx context.Context, c *connection4ovdb.Co
 	if _, _, err = client.Git.CreateRef(ctx, c.Owner, repo, github.CreateRef{Ref: "refs/heads/" + branch, SHA: head}); err != nil {
 		return Receipt{}, fmt.Errorf("create export branch: %w", err)
 	}
-	body := fmt.Sprintf("OpenVaultDB Cloud one-time Space export.\n\nSpace: %s\nSource revision: %s\nSchema identity: %s\nManaged path: %s\nCorrelation: %s", s.SpaceID, s.SourceRevision, s.SchemaIdentity, prefix, idempotencyKey)
+	body := fmt.Sprintf("OpenVaultDB one-time Space export.\n\nSpace: %s\nSource revision: %s\nSchema identity: %s\nManaged path: %s\nCorrelation: %s", s.SpaceID, s.SourceRevision, s.SchemaIdentity, prefix, idempotencyKey)
 	pr, _, err := client.PullRequests.Create(ctx, c.Owner, repo, &github.NewPullRequest{Title: github.Ptr("feat: export Sneat.app Space " + s.SpaceID), Head: github.Ptr(branch), Base: github.Ptr(c.Branch), Body: github.Ptr(body)})
 	if err != nil {
+		if _, deleteErr := client.Git.DeleteRef(ctx, c.Owner, repo, "heads/"+branch); deleteErr != nil {
+			return Receipt{}, fmt.Errorf("open export pull request: %w; cleanup export branch: %v", err, deleteErr)
+		}
 		return Receipt{}, fmt.Errorf("open export pull request: %w", err)
 	}
-	return Receipt{RepositoryID: c.RepositoryID, InstallationID: c.InstallationID, Owner: c.Owner, Repository: c.Name, Branch: c.Branch, BaseHeadSHA: base, ExportBranch: branch, ExportHeadSHA: head, PRNumber: pr.GetNumber(), PRURL: pr.GetHTMLURL(), State: StateReadyToMerge}, nil
+	state, checkConclusion, checkedHead := observeExportCheck(ctx, client, c.Owner, repo, head)
+	return Receipt{RepositoryID: c.RepositoryID, InstallationID: c.InstallationID, Owner: c.Owner, Repository: c.Name, Branch: c.Branch, BaseHeadSHA: base, ExportBranch: branch, ExportHeadSHA: head, PRNumber: pr.GetNumber(), PRURL: pr.GetHTMLURL(), CheckedHeadSHA: checkedHead, CheckConclusion: checkConclusion, State: state}, nil
 }
 
 func (p *GitHubProvider) RefreshExport(ctx context.Context, r *Receipt) (Receipt, error) {
@@ -145,6 +151,10 @@ func (p *GitHubProvider) RefreshExport(ctx context.Context, r *Receipt) (Receipt
 	client, err := github.NewClient(options...)
 	if err != nil {
 		return Receipt{}, err
+	}
+	inspected, _, err := client.Repositories.Get(ctx, r.Owner, r.Repository)
+	if err != nil || !inspected.GetPrivate() || (r.RepositoryID > 0 && inspected.GetID() != r.RepositoryID) {
+		return *r, fmt.Errorf("%w: repository identity or visibility changed", ErrExportConflict)
 	}
 	pr, _, err := client.PullRequests.Get(ctx, r.Owner, r.Repository, r.PRNumber)
 	if err != nil {
@@ -180,43 +190,43 @@ func (p *GitHubProvider) RefreshExport(ctx context.Context, r *Receipt) (Receipt
 	if r.BaseHeadSHA != "" && defaultHead != r.BaseHeadSHA {
 		return *r, fmt.Errorf("%w: default branch advanced", ErrExportConflict)
 	}
-	checks, _, err := client.Checks.ListCheckRunsForRef(ctx, r.Owner, r.Repository, r.ExportHeadSHA, nil)
-	if err != nil {
-		return Receipt{}, fmt.Errorf("read export checks: %w", err)
-	}
-	if checks.GetTotal() == 0 {
-		r.State = StateCreating
-		return *r, nil
-	}
-	r.CheckedHeadSHA = r.ExportHeadSHA
-	conclusion := connection4ovdb.CheckSuccess
-	for _, run := range checks.CheckRuns {
-		if run.GetStatus() != "completed" {
-			conclusion = connection4ovdb.CheckActionRequired
-			break
-		}
-		if run.GetConclusion() != "success" {
-			conclusion = connection4ovdb.CheckConclusion(run.GetConclusion())
-			break
-		}
-	}
-	r.CheckConclusion = conclusion
-	if conclusion != connection4ovdb.CheckSuccess {
-		r.State = StateChecksFailed
-	} else {
-		r.State = StateReadyToMerge
-	}
+	state, conclusion, checked := observeExportCheck(ctx, client, r.Owner, r.Repository, r.ExportHeadSHA)
+	r.State, r.CheckConclusion, r.CheckedHeadSHA = state, conclusion, checked
 	return *r, nil
 }
+func observeExportCheck(ctx context.Context, client *github.Client, owner, repo, head string) (State, connection4ovdb.CheckConclusion, string) {
+	name := "Validate repository"
+	appID := int64(15368)
+	checks, _, err := client.Checks.ListCheckRunsForRef(ctx, owner, repo, head, &github.ListCheckRunsOptions{CheckName: github.Ptr(name), AppID: &appID})
+	if err != nil || checks.GetTotal() == 0 {
+		return StateCreating, "", ""
+	}
+	for _, run := range checks.CheckRuns {
+		if run.GetHeadSHA() != head {
+			continue
+		}
+		if run.GetStatus() != "completed" {
+			return StateCreating, connection4ovdb.CheckActionRequired, head
+		}
+		conclusion := connection4ovdb.CheckConclusion(run.GetConclusion())
+		if conclusion != connection4ovdb.CheckSuccess {
+			return StateChecksFailed, conclusion, head
+		}
+		return StateReadyToMerge, conclusion, head
+	}
+	return StateCreating, "", ""
+}
 func safeBranch(space, key string) string {
+	digest := sha256.Sum256([]byte(space + "\x00" + key))
+	suffix := hex.EncodeToString(digest[:])[:16]
 	v := strings.Map(func(r rune) rune {
 		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' {
 			return r
 		}
 		return '-'
-	}, space+"-"+key)
-	if len(v) > 80 {
-		v = v[:80]
+	}, space)
+	if len(v) > 40 {
+		v = v[:40]
 	}
-	return v
+	return v + "-" + suffix
 }

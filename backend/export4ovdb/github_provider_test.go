@@ -21,7 +21,7 @@ func TestGitHubProviderRefreshMatrix(t *testing.T) {
 		wantErr                                                    bool
 	}{
 		{"exact success", "export-head", "base", "open", "success", "completed", "", false, 200, StateReadyToMerge, false},
-		{"pending", "export-head", "base", "open", "", "queued", "", false, 200, StateChecksFailed, false},
+		{"pending", "export-head", "base", "open", "", "queued", "", false, 200, StateCreating, false},
 		{"unavailable", "export-head", "base", "open", "", "", "", false, 500, StateCreating, true},
 		{"cancelled", "export-head", "base", "open", "cancelled", "completed", "", false, 200, StateChecksFailed, false},
 		{"timed out", "export-head", "base", "open", "timed_out", "completed", "", false, 200, StateChecksFailed, false},
@@ -32,6 +32,10 @@ func TestGitHubProviderRefreshMatrix(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
+				if strings.HasSuffix(r.URL.Path, "/repos/owner/repo") {
+					_ = json.NewEncoder(w).Encode(map[string]any{"id": 2, "private": true, "name": "repo", "owner": map[string]string{"login": "owner"}})
+					return
+				}
 				if strings.HasSuffix(r.URL.Path, "/pulls/7") {
 					if tc.status != 200 {
 						w.WriteHeader(tc.status)
@@ -55,7 +59,7 @@ func TestGitHubProviderRefreshMatrix(t *testing.T) {
 					}
 					runs := []any{}
 					if tc.runStatus != "" {
-						runs = []any{map[string]string{"status": tc.runStatus, "conclusion": tc.conclusion}}
+						runs = []any{map[string]string{"head_sha": "export-head", "status": tc.runStatus, "conclusion": tc.conclusion}}
 					}
 					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(runs), "check_runs": runs})
 					return
@@ -85,6 +89,10 @@ func TestGitHubProviderRefreshMatrix(t *testing.T) {
 func TestGitHubProviderRefreshRejectsStaleHeads(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/repos/o/r") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 2, "private": true, "name": "r", "owner": map[string]string{"login": "o"}})
+			return
+		}
 		if strings.HasSuffix(r.URL.Path, "/pulls/7") {
 			_ = json.NewEncoder(w).Encode(map[string]any{"state": "open", "head": map[string]string{"sha": "new-head"}})
 			return
@@ -147,6 +155,8 @@ func TestGitHubProviderCreateExportUsesOneCommitAndPreservesBase(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/heads/branch"})
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/pulls"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"number": 7, "html_url": "https://github.test/pr/7"})
+		case strings.HasSuffix(r.URL.Path, "/check-runs"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "check_runs": []any{map[string]string{"name": "Validate repository", "head_sha": "export-head", "status": "completed", "conclusion": "success"}}})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
