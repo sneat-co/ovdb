@@ -16,6 +16,7 @@ import (
 	"github.com/sneat-co/ovdb/backend/onboarding4ovdb"
 	"github.com/sneat-co/ovdb/backend/token4ovdb"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
+	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 )
 
@@ -177,7 +178,15 @@ func defaultGitHubConnectionService(ctx context.Context) (*onboarding4ovdb.Servi
 	if err != nil {
 		return nil, err
 	}
-	return onboarding4ovdb.NewService(store, store, verifier, provider, onboarding4ovdb.InGitDBCLIVersion)
+	service, err := onboarding4ovdb.NewService(store, store, verifier, provider, onboarding4ovdb.InGitDBCLIVersion)
+	if err != nil {
+		return nil, err
+	}
+	service.AuthorizeSpaceAdmin = func(ctx context.Context, spaceID, userID string) error {
+		userCtx := facade.NewContextWithUserID(ctx, userID)
+		return requireSpaceAdmin(userCtx, dto4spaceus.SpaceRequest{SpaceID: coretypes.SpaceID(spaceID)}, userID)
+	}
+	return service, nil
 }
 
 func githubInstallURL(state string) (string, error) {

@@ -64,10 +64,10 @@ func (p *GitHubProvider) CreateExport(ctx context.Context, c *connection4ovdb.Co
 		return Receipt{}, fmt.Errorf("inspect export repository: %w", err)
 	}
 	if !inspected.GetPrivate() {
-		return Receipt{}, fmt.Errorf("%w: repository must be private", ErrExportConflict)
+		return Receipt{}, fmt.Errorf("%w: repository must be private", ErrExportDisconnected)
 	}
 	if c.RepositoryID > 0 && inspected.GetID() != c.RepositoryID {
-		return Receipt{}, fmt.Errorf("%w: repository identity changed", ErrExportConflict)
+		return Receipt{}, fmt.Errorf("%w: repository identity changed", ErrExportDisconnected)
 	}
 	ref, _, err := client.Git.GetRef(ctx, c.Owner, repo, "heads/"+c.Branch)
 	if err != nil {
@@ -157,7 +157,7 @@ func (p *GitHubProvider) RefreshExport(ctx context.Context, r *Receipt) (Receipt
 	}
 	inspected, _, err := client.Repositories.Get(ctx, r.Owner, r.Repository)
 	if err != nil || !inspected.GetPrivate() || (r.RepositoryID > 0 && inspected.GetID() != r.RepositoryID) {
-		return *r, fmt.Errorf("%w: repository identity or visibility changed", ErrExportConflict)
+		return *r, fmt.Errorf("%w: repository identity or visibility changed", ErrExportDisconnected)
 	}
 	pr, _, err := client.PullRequests.Get(ctx, r.Owner, r.Repository, r.PRNumber)
 	if err != nil {

@@ -14,6 +14,7 @@ func TestRegisterHttpRoutes(t *testing.T) {
 
 	expected := []routeKey{
 		{http.MethodPost, "/v0/ovdb/github_connection/start"},
+		{http.MethodPost, "/v0/ovdb/github_connection/restart"},
 		{http.MethodPost, "/v0/ovdb/github_connection/complete"},
 		{http.MethodPost, "/v0/ovdb/github_connection/status"},
 		{http.MethodPost, "/v0/ovdb/github_export/start"},

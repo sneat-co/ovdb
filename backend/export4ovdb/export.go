@@ -21,6 +21,7 @@ var (
 	ErrExportNotFound            = errors.New("space export not found")
 	ErrRepeatedExport            = errors.New("a merged Space export already exists")
 	ErrExportConflict            = errors.New("space export conflicts with repository state")
+	ErrExportDisconnected        = errors.New("space export repository connection is disconnected")
 	ErrSnapshotReaderUnavailable = errors.New("complete Space snapshot reader is not configured")
 )
 
@@ -204,7 +205,11 @@ func (s *Service) Start(ctx context.Context, r Request) (*Receipt, error) {
 	}
 	receipt, err := s.Provider.CreateExport(ctx, c, snap, r.IdempotencyKey)
 	if err != nil {
-		_, _ = s.Store.UpdateExport(ctx, reserved.ID, func(dst *Receipt) error { dst.State = StateFailed; return nil })
+		state := StateFailed
+		if errors.Is(err, ErrExportDisconnected) {
+			state = StateDisconnected
+		}
+		_, _ = s.Store.UpdateExport(ctx, reserved.ID, func(dst *Receipt) error { dst.State = state; return nil })
 		return nil, err
 	}
 	receipt.ID = reserved.ID
@@ -240,6 +245,10 @@ func (s *Service) Refresh(ctx context.Context, r Request, exportID string) (*Rec
 		old, err = s.Store.GetByIdempotency(ctx, r.ApplicationID, r.ConnectionID, r.SpaceID, r.IdempotencyKey)
 	}
 	if err != nil {
+		if errors.Is(err, ErrExportDisconnected) {
+			_, _ = s.Store.UpdateExport(ctx, old.ID, func(dst *Receipt) error { dst.State = StateDisconnected; return nil })
+			return nil, err
+		}
 		return nil, err
 	}
 	if old.ApplicationID != r.ApplicationID || old.SpaceID != r.SpaceID {

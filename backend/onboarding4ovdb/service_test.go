@@ -151,6 +151,21 @@ type fakeVerifier struct {
 	calls int
 }
 
+type resolvingVerifier struct {
+	resolved     connection4ovdb.ResolvedRepository
+	resolveCalls int
+	verifyCalls  int
+}
+
+func (v *resolvingVerifier) ResolveSinglePrivateRepository(context.Context, string) (connection4ovdb.ResolvedRepository, error) {
+	v.resolveCalls++
+	return v.resolved, nil
+}
+func (v *resolvingVerifier) VerifyUserControlsInstallation(context.Context, string, int64, string) error {
+	v.verifyCalls++
+	return nil
+}
+
 func (v *fakeVerifier) VerifyUserControlsInstallation(_ context.Context, code string, installationID int64, repo string) error {
 	v.calls++
 	if code != "oauth-code" || installationID != 42 || repo != "octo/vault" {
@@ -378,6 +393,39 @@ func TestServiceRejectsUnverifiedInstallationBeforeProviderMutation(t *testing.T
 	})
 	if err == nil || provider.inspectCalls != 0 || provider.openCalls != 0 || len(connections.puts) != 0 {
 		t.Fatalf("unverified installation must be side-effect free: err=%v provider=%+v puts=%d", err, provider, len(connections.puts))
+	}
+}
+
+func TestServiceResolverIsSoleCallbackProofAndAdminIsRechecked(t *testing.T) {
+	verifier := &resolvingVerifier{resolved: connection4ovdb.ResolvedRepository{InstallationID: 42, RepositoryID: 99, Owner: "octo", Name: "vault"}}
+	provider := new(fakeOnboarder)
+	service, _, _ := newTestService(t, &fakeVerifier{}, provider)
+	service.verifier = verifier
+	adminCalls := 0
+	service.AuthorizeSpaceAdmin = func(context.Context, string, string) error { adminCalls++; return nil }
+	started := startTestSession(t, service)
+	if _, err := service.Complete(context.Background(), CompleteRequest{ApplicationID: "sneat.app", UserID: "user-1", State: started.State, OAuthCode: "oauth-code"}); err != nil {
+		t.Fatal(err)
+	}
+	if verifier.resolveCalls != 1 || verifier.verifyCalls != 0 || adminCalls != 1 || provider.openCalls != 1 {
+		t.Fatalf("callback proof/admin sequence wrong: resolve=%d verify=%d admin=%d open=%d", verifier.resolveCalls, verifier.verifyCalls, adminCalls, provider.openCalls)
+	}
+}
+
+func TestServiceRefreshPersistsDisconnectedRepository(t *testing.T) {
+	provider := &fakeOnboarder{statusErr: ErrRepositoryDisconnected}
+	service, _, connections := newTestService(t, new(fakeVerifier), provider)
+	started := startTestSession(t, service)
+	connection, err := service.Complete(context.Background(), CompleteRequest{ApplicationID: "sneat.app", UserID: "user-1", State: started.State, OAuthCode: "oauth-code", InstallationID: 42, Owner: "octo", Repository: "vault"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refreshed, err := service.Refresh(context.Background(), RefreshRequest{ApplicationID: "sneat.app", SpaceID: "space-1", ConnectionID: connection.ID})
+	if !errors.Is(err, ErrRepositoryDisconnected) || refreshed == nil || refreshed.Onboarding.State != connection4ovdb.OnboardingDisconnected {
+		t.Fatalf("disconnected state not persisted: connection=%+v err=%v", refreshed, err)
+	}
+	if len(connections.puts) < 3 {
+		t.Fatalf("expected durable disconnected update: %d writes", len(connections.puts))
 	}
 }
 

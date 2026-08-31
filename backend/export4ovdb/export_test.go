@@ -84,8 +84,28 @@ func (f fakeReader) ReadCompleteSpaceSnapshot(context.Context, string) (Snapshot
 	return f.s, nil
 }
 
+type errorReader struct{ err error }
+
+func (r errorReader) ReadCompleteSpaceSnapshot(context.Context, string) (Snapshot, error) {
+	return Snapshot{}, r.err
+}
+
+type errorLookupStore struct{ fakeStore }
+
+func (s *errorLookupStore) GetByIdempotency(context.Context, string, string, string, string) (*Receipt, error) {
+	return nil, errors.New("lookup failed")
+}
+
 type fakeProvider struct{}
 type failingProvider struct{}
+type disconnectedProvider struct{}
+
+func (disconnectedProvider) CreateExport(context.Context, *connection4ovdb.Connection, Snapshot, string) (Receipt, error) {
+	return Receipt{}, ErrExportDisconnected
+}
+func (disconnectedProvider) RefreshExport(context.Context, *Receipt) (Receipt, error) {
+	return Receipt{}, ErrExportDisconnected
+}
 
 func (failingProvider) CreateExport(context.Context, *connection4ovdb.Connection, Snapshot, string) (Receipt, error) {
 	return Receipt{}, errors.New("provider failed")
@@ -118,6 +138,21 @@ func TestServiceRejectsUnavailableAndInvalidStarts(t *testing.T) {
 	}
 	if _, err := newService(fakeReader{Snapshot{SchemaIdentity: SneatAppSpaceExportProfile, Files: []File{{Path: "sneat/spaces/s/a"}}}}, nil).Start(context.Background(), r); !errors.Is(err, ErrSnapshotReaderUnavailable) {
 		t.Fatalf("missing provider: %v", err)
+	}
+}
+
+func TestServiceStartPropagatesReaderAndStoreFailures(t *testing.T) {
+	base := &connection4ovdb.Connection{ID: "c", ApplicationID: "a", CreatedByUserID: "u", InstallationID: 1, RepositoryID: 1, Owner: "o", Name: "r", Branch: "main", SpaceIDs: []string{"s"}, Onboarding: connection4ovdb.Onboarding{State: connection4ovdb.OnboardingReady, ProfilePreexisting: true, DefaultHeadSHA: "x", CheckedHeadSHA: "x", CheckConclusion: connection4ovdb.CheckSuccess}}
+	r := Request{ApplicationID: "a", ConnectionID: "c", SpaceID: "s", IdempotencyKey: "k"}
+	readerErr := errors.New("reader unavailable")
+	svc := &Service{Connections: fakeConn{base}, Store: &fakeStore{}, Reader: errorReader{readerErr}, Provider: fakeProvider{}}
+	if _, err := svc.Start(context.Background(), r); !errors.Is(err, readerErr) {
+		t.Fatalf("reader error: %v", err)
+	}
+	svc.Reader = fakeReader{Snapshot{SchemaIdentity: SneatAppSpaceExportProfile, Files: []File{{Path: "sneat/spaces/s/a"}}}}
+	svc.Store = &errorLookupStore{}
+	if _, err := svc.Start(context.Background(), r); err == nil || err.Error() != "lookup failed" {
+		t.Fatalf("store lookup error: %v", err)
 	}
 }
 
@@ -155,6 +190,15 @@ func TestServiceMarksReservationFailedWhenProviderFails(t *testing.T) {
 	svc := &Service{Connections: fakeConn{base}, Store: st, Reader: fakeReader{Snapshot{SchemaIdentity: SneatAppSpaceExportProfile, Files: []File{{Path: "sneat/spaces/s/a"}}}}, Provider: failingProvider{}}
 	if _, err := svc.Start(context.Background(), Request{ApplicationID: "a", ConnectionID: "c", SpaceID: "s", IdempotencyKey: "k"}); err == nil || st.r.State != StateFailed {
 		t.Fatalf("err=%v receipt=%+v", err, st.r)
+	}
+}
+
+func TestServiceMarksDisconnectedReceiptOnProviderDrift(t *testing.T) {
+	base := &connection4ovdb.Connection{ID: "c", ApplicationID: "a", CreatedByUserID: "u", InstallationID: 1, RepositoryID: 1, Owner: "o", Name: "r", Branch: "main", SpaceIDs: []string{"s"}, Onboarding: connection4ovdb.Onboarding{State: connection4ovdb.OnboardingReady, ProfilePreexisting: true, DefaultHeadSHA: "x", CheckedHeadSHA: "x", CheckConclusion: connection4ovdb.CheckSuccess}}
+	st := &fakeStore{}
+	svc := &Service{Connections: fakeConn{base}, Store: st, Reader: fakeReader{Snapshot{SchemaIdentity: SneatAppSpaceExportProfile, Files: []File{{Path: "sneat/spaces/s/a"}}}}, Provider: disconnectedProvider{}}
+	if _, err := svc.Start(context.Background(), Request{ApplicationID: "a", ConnectionID: "c", SpaceID: "s", IdempotencyKey: "k"}); !errors.Is(err, ErrExportDisconnected) || st.r.State != StateDisconnected {
+		t.Fatalf("provider drift must persist disconnected receipt: receipt=%+v err=%v", st.r, err)
 	}
 }
 func TestServiceStartRequiresReadyConnectionAndReplays(t *testing.T) {

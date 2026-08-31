@@ -34,14 +34,15 @@ type RepositoryOnboarder interface {
 }
 
 type Service struct {
-	sessions    connection4ovdb.SessionStore
-	connections connection4ovdb.Store
-	verifier    InstallationVerifier
-	provider    RepositoryOnboarder
-	cliVersion  string
-	now         func() time.Time
-	random      io.Reader
-	sessionTTL  time.Duration
+	sessions            connection4ovdb.SessionStore
+	connections         connection4ovdb.Store
+	verifier            InstallationVerifier
+	provider            RepositoryOnboarder
+	cliVersion          string
+	now                 func() time.Time
+	random              io.Reader
+	sessionTTL          time.Duration
+	AuthorizeSpaceAdmin func(context.Context, string, string) error
 }
 
 func NewService(
@@ -137,19 +138,28 @@ func (s *Service) Complete(ctx context.Context, request CompleteRequest) (*conne
 	if err = session.Validate(); err != nil {
 		return nil, fmt.Errorf("stored connection session is invalid: %w", err)
 	}
+	if s.AuthorizeSpaceAdmin != nil {
+		if err := s.AuthorizeSpaceAdmin(ctx, session.SpaceID, request.UserID); err != nil {
+			return nil, fmt.Errorf("recheck Space admin: %w", err)
+		}
+	}
+	resolvedByCallback := false
 	if resolver, ok := s.verifier.(RepositoryResolver); ok {
 		resolved, resolveErr := resolver.ResolveSinglePrivateRepository(ctx, request.OAuthCode)
 		if resolveErr != nil {
 			return nil, fmt.Errorf("resolve callback repository: %w", resolveErr)
 		}
 		request.InstallationID, request.Owner, request.Repository = resolved.InstallationID, resolved.Owner, resolved.Name
+		resolvedByCallback = true
 	}
 	if request.InstallationID <= 0 || strings.TrimSpace(request.Owner) == "" || strings.TrimSpace(request.Repository) == "" {
 		return nil, errors.New("resolved installation and repository are required")
 	}
 	fullName := request.Owner + "/" + request.Repository
-	if err = s.verifier.VerifyUserControlsInstallation(ctx, request.OAuthCode, request.InstallationID, fullName); err != nil {
-		return nil, fmt.Errorf("verify GitHub installation control: %w", err)
+	if !resolvedByCallback {
+		if err = s.verifier.VerifyUserControlsInstallation(ctx, request.OAuthCode, request.InstallationID, fullName); err != nil {
+			return nil, fmt.Errorf("verify GitHub installation control: %w", err)
+		}
 	}
 	repository, err := s.provider.InspectRepository(ctx, request.InstallationID, request.Owner, request.Repository)
 	if err != nil {
@@ -265,6 +275,16 @@ func (s *Service) Refresh(ctx context.Context, request RefreshRequest) (*connect
 		ExpectedPRHeadSHA: connection.Onboarding.PRHeadSHA, InGitDBCLIVersion: s.cliVersion,
 	})
 	if err != nil {
+		if errors.Is(err, ErrRepositoryDisconnected) {
+			updated, updateErr := s.connections.UpdateConnection(ctx, connection.ID, func(current *connection4ovdb.Connection) error {
+				current.Onboarding.State = connection4ovdb.OnboardingDisconnected
+				current.UpdatedAt = s.now().UTC()
+				return nil
+			})
+			if updateErr == nil {
+				return updated, err
+			}
+		}
 		return connection, err
 	}
 	refreshedAt := s.now().UTC()

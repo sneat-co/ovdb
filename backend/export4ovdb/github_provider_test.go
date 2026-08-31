@@ -142,8 +142,8 @@ func TestGitHubProviderRefreshRejectsVisibilityDrift(t *testing.T) {
 	defer srv.Close()
 	p, _ := NewGitHubProvider(func(context.Context, int64, string, map[string]string) (string, error) { return "token", nil }, srv.Client(), srv.URL)
 	_, err := p.RefreshExport(context.Background(), &Receipt{InstallationID: 1, RepositoryID: 2, Owner: "o", Repository: "r", Branch: "main", PRNumber: 1, ExportHeadSHA: "h"})
-	if !errors.Is(err, ErrExportConflict) {
-		t.Fatalf("expected visibility conflict, got %v", err)
+	if !errors.Is(err, ErrExportDisconnected) {
+		t.Fatalf("expected visibility drift, got %v", err)
 	}
 }
 

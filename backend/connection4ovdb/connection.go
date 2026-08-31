@@ -32,6 +32,7 @@ const (
 	OnboardingChecksFailed   OnboardingState = "checks_failed"
 	OnboardingClosedUnmerged OnboardingState = "closed_unmerged"
 	OnboardingFailed         OnboardingState = "failed"
+	OnboardingDisconnected   OnboardingState = "disconnected"
 )
 
 // CheckConclusion is the provider check result correlated to one exact head.
@@ -119,7 +120,7 @@ func (c Connection) Validate() error {
 
 func (o Onboarding) Validate() error {
 	switch o.State {
-	case OnboardingPending, OnboardingPROpen, OnboardingValidating, OnboardingReadyToMerge, OnboardingReady, OnboardingChecksFailed, OnboardingClosedUnmerged, OnboardingFailed:
+	case OnboardingPending, OnboardingPROpen, OnboardingValidating, OnboardingReadyToMerge, OnboardingReady, OnboardingChecksFailed, OnboardingClosedUnmerged, OnboardingFailed, OnboardingDisconnected:
 	default:
 		return fmt.Errorf("invalid onboarding state %q", o.State)
 	}
