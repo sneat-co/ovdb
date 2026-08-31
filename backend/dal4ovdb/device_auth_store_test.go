@@ -12,7 +12,7 @@ import (
 )
 
 func TestDeviceAuthStoreLifecycleAndPolling(t *testing.T) {
-	db := dalgo2memory.NewDB()
+	db := dalgo2memory.New(dalgo2memory.FirestoreProfile())
 	store, err := NewDeviceAuthStore(db)
 	if err != nil {
 		t.Fatal(err)
@@ -78,7 +78,7 @@ func TestDeviceAuthStoreLifecycleAndPolling(t *testing.T) {
 }
 
 func TestDeviceAuthStoreDecisionAndExpiryOutcomes(t *testing.T) {
-	store, err := NewDeviceAuthStore(dalgo2memory.NewDB())
+	store, err := NewDeviceAuthStore(dalgo2memory.New(dalgo2memory.FirestoreProfile()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestDeviceAuthStoreValidation(t *testing.T) {
 	if _, err := NewDeviceAuthStore(nil); err == nil {
 		t.Fatal("expected nil database rejection")
 	}
-	store, err := NewDeviceAuthStore(dalgo2memory.NewDB())
+	store, err := NewDeviceAuthStore(dalgo2memory.New(dalgo2memory.FirestoreProfile()))
 	if err != nil {
 		t.Fatal(err)
 	}
