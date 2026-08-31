@@ -155,14 +155,27 @@ func (s *Service) Start(ctx context.Context, r Request) (*Receipt, error) {
 	if c.ApplicationID != r.ApplicationID || !contains(c.SpaceIDs, r.SpaceID) || c.Onboarding.State != connection4ovdb.OnboardingReady {
 		return nil, fmt.Errorf("connection is not ready for this Space")
 	}
+	reused := false
 	if old, err := s.Store.GetByIdempotency(ctx, r.ApplicationID, r.ConnectionID, r.SpaceID, r.IdempotencyKey); err == nil {
-		if old.IdempotencyKey != r.IdempotencyKey {
-			return nil, ErrRepeatedExport
-		}
 		if old.State == StateMerged {
 			return nil, ErrRepeatedExport
 		}
-		return old, nil
+		if old.IdempotencyKey == r.IdempotencyKey {
+			return old, nil
+		}
+		if old.State != StateFailed && old.State != StateClosedUnmerged {
+			return nil, ErrExportConflict
+		}
+		reused = true
+		if _, err = s.Store.UpdateExport(ctx, old.ID, func(dst *Receipt) error {
+			dst.IdempotencyKey = r.IdempotencyKey
+			dst.State = StateCreating
+			dst.UpdatedAt = nowUTC(s.Now)
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		old.IdempotencyKey = r.IdempotencyKey
 	} else if !errors.Is(err, ErrExportNotFound) {
 		return nil, err
 	}
@@ -175,12 +188,12 @@ func (s *Service) Start(ctx context.Context, r Request) (*Receipt, error) {
 	}
 	snap.SourceRevision = DeterministicSourceRevision(snap)
 	snap.SpaceID = r.SpaceID
-	now := time.Now()
-	if s.Now != nil {
-		now = s.Now()
-	}
+	now := nowUTC(s.Now)
 	reserved := Receipt{ID: exportID(r), ApplicationID: r.ApplicationID, ConnectionID: r.ConnectionID, SpaceID: r.SpaceID, IdempotencyKey: r.IdempotencyKey, SourceRevision: snap.SourceRevision, SchemaIdentity: snap.SchemaIdentity, State: StateCreating, CreatedAt: now, UpdatedAt: now}
-	if err = s.Store.CreateExport(ctx, &reserved); err != nil {
+	if !reused {
+		err = s.Store.CreateExport(ctx, &reserved)
+	}
+	if err != nil {
 		if existing, getErr := s.Store.GetExport(ctx, reserved.ID); getErr == nil && existing.IdempotencyKey == r.IdempotencyKey {
 			return existing, nil
 		}
@@ -236,6 +249,12 @@ func (s *Service) Refresh(ctx context.Context, r Request, exportID string) (*Rec
 }
 func exportID(r Request) string {
 	return r.ApplicationID + ":" + r.ConnectionID + ":" + r.SpaceID
+}
+func nowUTC(now func() time.Time) time.Time {
+	if now != nil {
+		return now().UTC()
+	}
+	return time.Now().UTC()
 }
 func contains(v []string, s string) bool {
 	for _, x := range v {

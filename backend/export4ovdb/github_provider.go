@@ -57,6 +57,16 @@ func (p *GitHubProvider) CreateExport(ctx context.Context, c *connection4ovdb.Co
 		return Receipt{}, err
 	}
 	repo := c.Name
+	inspected, _, err := client.Repositories.Get(ctx, c.Owner, repo)
+	if err != nil {
+		return Receipt{}, fmt.Errorf("inspect export repository: %w", err)
+	}
+	if !inspected.GetPrivate() {
+		return Receipt{}, fmt.Errorf("%w: repository must be private", ErrExportConflict)
+	}
+	if c.RepositoryID > 0 && inspected.GetID() != c.RepositoryID {
+		return Receipt{}, fmt.Errorf("%w: repository identity changed", ErrExportConflict)
+	}
 	ref, _, err := client.Git.GetRef(ctx, c.Owner, repo, "heads/"+c.Branch)
 	if err != nil {
 		return Receipt{}, fmt.Errorf("read export base head: %w", err)
