@@ -220,8 +220,8 @@ func TestSetGitHubGrant_rejectsNonAdmin(t *testing.T) {
 		InstallationID: 42,
 		Repo:           "owner/repo",
 	})
-	if !errors.Is(err, facade.ErrUnauthorized) {
-		t.Fatalf("expected ErrUnauthorized, got: %v", err)
+	if !errors.Is(err, facade.ErrForbidden) {
+		t.Fatalf("expected ErrForbidden, got: %v", err)
 	}
 	if len(tx.setRecords) != 0 {
 		t.Errorf("expected no saved records, got %d", len(tx.setRecords))
@@ -365,8 +365,8 @@ func TestGetGitHubGrant(t *testing.T) {
 		tx := &fakeTx{grantExists: true, grantData: existingGrant()}
 		mockWorkers(t, tx)
 		_, err := GetGitHubGrant(ctxWithUser(plainUserID), dto4spaceus.SpaceRequest{SpaceID: testSpaceID})
-		if !errors.Is(err, facade.ErrUnauthorized) {
-			t.Fatalf("expected ErrUnauthorized, got: %v", err)
+		if !errors.Is(err, facade.ErrForbidden) {
+			t.Fatalf("expected ErrForbidden, got: %v", err)
 		}
 	})
 	t.Run("rejects missing spaceID", func(t *testing.T) {
@@ -407,8 +407,8 @@ func TestRevokeGitHubGrant(t *testing.T) {
 		tx := &fakeTx{grantExists: true, grantData: existingGrant()}
 		mockWorkers(t, tx)
 		_, err := RevokeGitHubGrant(ctxWithUser(plainUserID), dto4spaceus.SpaceRequest{SpaceID: testSpaceID})
-		if !errors.Is(err, facade.ErrUnauthorized) {
-			t.Fatalf("expected ErrUnauthorized, got: %v", err)
+		if !errors.Is(err, facade.ErrForbidden) {
+			t.Fatalf("expected ErrForbidden, got: %v", err)
 		}
 	})
 }

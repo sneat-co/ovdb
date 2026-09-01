@@ -78,7 +78,7 @@ func checkUserIsSpaceAdmin(ctx context.Context, tx dal.ReadSession, spaceID core
 		return fmt.Errorf("check space admin: %w", err)
 	}
 	if !isAdmin {
-		return fmt.Errorf("%w: only space admins can manage the OVDB GitHub grant", facade.ErrUnauthorized)
+		return fmt.Errorf("%w: only space admins can manage the OVDB GitHub grant", facade.ErrForbidden)
 	}
 	return nil
 }

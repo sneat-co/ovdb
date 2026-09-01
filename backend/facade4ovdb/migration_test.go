@@ -92,8 +92,8 @@ func TestMigrateToGitHub_rejectsNonAdmin(t *testing.T) {
 	_, err := MigrateToGitHub(ctxWithUser(plainUserID), MigrateToGitHubRequest{
 		SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: testSpaceID},
 	})
-	if !errors.Is(err, facade.ErrUnauthorized) {
-		t.Fatalf("expected ErrUnauthorized, got: %v", err)
+	if !errors.Is(err, facade.ErrForbidden) {
+		t.Fatalf("expected ErrForbidden, got: %v", err)
 	}
 	if *engineCalled {
 		t.Error("engine must not run for a non-admin")
@@ -157,8 +157,8 @@ func TestVerifyGitHub_rejectsNonAdmin(t *testing.T) {
 	engineCalled := mockMigrationSeams(t)
 
 	_, err := VerifyGitHub(ctxWithUser(plainUserID), dto4spaceus.SpaceRequest{SpaceID: testSpaceID})
-	if !errors.Is(err, facade.ErrUnauthorized) {
-		t.Fatalf("expected ErrUnauthorized, got: %v", err)
+	if !errors.Is(err, facade.ErrForbidden) {
+		t.Fatalf("expected ErrForbidden, got: %v", err)
 	}
 	if *engineCalled {
 		t.Error("engine must not run for a non-admin")
