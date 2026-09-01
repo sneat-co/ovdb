@@ -16,6 +16,8 @@ func RegisterHttpRoutes(handle extension.HTTPHandleFunc) {
 	handle(http.MethodPost, "/v0/ovdb/device_auth/revoke", httpPostDeviceAuthorizationRevoke)
 	handle(http.MethodGet, "/v0/ovdb/device_auth/preview", httpGetDeviceAuthorizationPreview)
 	handle(http.MethodPost, "/v0/ovdb/device_auth/decision", httpPostDeviceAuthorizationDecision)
+	handle(http.MethodGet, "/v0/ovdb/device_auth/devices", httpGetAuthorizedDevices)
+	handle(http.MethodPost, "/v0/ovdb/device_auth/devices/revoke", httpPostRevokeAuthorizedDevice)
 
 	// OpenVaultDB Cloud selected-repository connection and data-free onboarding.
 	handle(http.MethodPost, "/v0/ovdb/github_connection/start", httpPostStartGitHubConnection)
