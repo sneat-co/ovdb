@@ -66,6 +66,18 @@ var newGitHubConnectionService = func(ctx context.Context) (githubConnectionServ
 	return defaultGitHubConnectionService(ctx)
 }
 
+var lookupGitHubConnectionForSpace = func(ctx context.Context, applicationID, spaceID string) (*connection4ovdb.Connection, error) {
+	db, err := facade.GetSneatDB(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("get control-plane database: %w", err)
+	}
+	store, err := dal4ovdb.NewConnectionStore(db)
+	if err != nil {
+		return nil, err
+	}
+	return store.GetConnectionForSpace(ctx, applicationID, spaceID)
+}
+
 func StartGitHubConnection(ctx facade.ContextWithUser, request dto4spaceus.SpaceRequest) (StartGitHubConnectionResponse, error) {
 	if err := request.Validate(); err != nil {
 		return StartGitHubConnectionResponse{}, err
@@ -126,16 +138,27 @@ func RefreshGitHubConnection(ctx facade.ContextWithUser, request RefreshGitHubCo
 	if err := requireSpaceAdmin(ctx, request.SpaceRequest, userID); err != nil {
 		return GitHubConnectionResponse{}, err
 	}
+	connectionID := strings.TrimSpace(request.ConnectionID)
+	if connectionID == "" {
+		connection, lookupErr := lookupGitHubConnectionForSpace(ctx, SneatAppApplicationID, string(request.SpaceID))
+		if errors.Is(lookupErr, connection4ovdb.ErrConnectionNotFound) {
+			return GitHubConnectionResponse{}, nil
+		}
+		if lookupErr != nil {
+			return GitHubConnectionResponse{}, fmt.Errorf("read repository connection for Space: %w", lookupErr)
+		}
+		if connection == nil || strings.TrimSpace(connection.ID) == "" {
+			return GitHubConnectionResponse{}, errors.New("stored repository connection has no identity")
+		}
+		connectionID = connection.ID
+	}
 	service, err := newGitHubConnectionService(ctx)
 	if err != nil {
 		return GitHubConnectionResponse{}, err
 	}
 	connection, err := service.Refresh(ctx, onboarding4ovdb.RefreshRequest{
-		ApplicationID: SneatAppApplicationID, SpaceID: string(request.SpaceID), ConnectionID: request.ConnectionID,
+		ApplicationID: SneatAppApplicationID, SpaceID: string(request.SpaceID), ConnectionID: connectionID,
 	})
-	if strings.TrimSpace(request.ConnectionID) == "" && errors.Is(err, connection4ovdb.ErrConnectionNotFound) {
-		return GitHubConnectionResponse{}, nil
-	}
 	return GitHubConnectionResponse{Connection: connection}, err
 }
 
