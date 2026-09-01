@@ -188,8 +188,8 @@ func TestSetServerGrant_rejectsNonAdmin(t *testing.T) {
 		HostURL:      "http://127.0.0.1:6832",
 		DatabaseID:   "mydb",
 	})
-	if !errors.Is(err, facade.ErrUnauthorized) {
-		t.Fatalf("expected ErrUnauthorized, got: %v", err)
+	if !errors.Is(err, facade.ErrForbidden) {
+		t.Fatalf("expected ErrForbidden, got: %v", err)
 	}
 	if len(tx.setRecords) != 0 {
 		t.Errorf("expected no saved records, got %d", len(tx.setRecords))
@@ -278,8 +278,8 @@ func TestRevokeServerGrant(t *testing.T) {
 		tx := &fakeServerTx{serverGrantExists: true, serverGrantData: existingServerGrant()}
 		mockServerWorkers(t, tx)
 		_, err := RevokeServerGrant(ctxWithUser(plainUserID), dto4spaceus.SpaceRequest{SpaceID: testSpaceID})
-		if !errors.Is(err, facade.ErrUnauthorized) {
-			t.Fatalf("expected ErrUnauthorized, got: %v", err)
+		if !errors.Is(err, facade.ErrForbidden) {
+			t.Fatalf("expected ErrForbidden, got: %v", err)
 		}
 	})
 }

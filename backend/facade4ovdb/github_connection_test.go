@@ -175,7 +175,7 @@ func TestStartGitHubConnection(t *testing.T) {
 	t.Run("non-admin", func(t *testing.T) {
 		mockWorkers(t, new(fakeTx))
 		mockGitHubService(t, new(fakeGitHubConnectionService), nil)
-		if _, err := StartGitHubConnection(ctxWithUser(plainUserID), request); !errors.Is(err, facade.ErrUnauthorized) {
+		if _, err := StartGitHubConnection(ctxWithUser(plainUserID), request); !errors.Is(err, facade.ErrForbidden) {
 			t.Fatalf("expected non-admin rejection, got %v", err)
 		}
 	})
@@ -293,7 +293,7 @@ func TestRefreshGitHubConnection(t *testing.T) {
 	t.Run("non-admin", func(t *testing.T) {
 		mockWorkers(t, new(fakeTx))
 		mockGitHubService(t, new(fakeGitHubConnectionService), nil)
-		if _, err := RefreshGitHubConnection(ctxWithUser(plainUserID), request); !errors.Is(err, facade.ErrUnauthorized) {
+		if _, err := RefreshGitHubConnection(ctxWithUser(plainUserID), request); !errors.Is(err, facade.ErrForbidden) {
 			t.Fatalf("expected non-admin rejection, got %v", err)
 		}
 	})
