@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
@@ -176,6 +177,7 @@ func (s *DeviceAuthStore) ExchangeAuthorization(
 			token.AuthorizationID = authorizationID
 			token.ClientID = authorization.ClientID
 			token.UserID = authorization.UserID
+			token.Device = authorization.Device
 			token.Scopes = append([]string(nil), authorization.Scopes...)
 			if validateErr := token.Validate(); validateErr != nil {
 				return validateErr
@@ -215,6 +217,64 @@ func (s *DeviceAuthStore) GetAccessToken(ctx context.Context, accessTokenID stri
 	return cloneAccessToken(token), nil
 }
 
+func (s *DeviceAuthStore) GetAccessTokenByDeviceID(ctx context.Context, deviceID string) (*deviceauth4ovdb.StoredAccessToken, error) {
+	if deviceID == "" {
+		return nil, deviceauth4ovdb.ErrAuthorizedDeviceNotFound
+	}
+	items, err := s.queryAccessTokens(ctx, "deviceId", deviceID, 2)
+	if err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		return nil, deviceauth4ovdb.ErrAuthorizedDeviceNotFound
+	}
+	if len(items) > 1 {
+		return nil, errors.New("duplicate authorized device identity")
+	}
+	return &items[0], nil
+}
+
+func (s *DeviceAuthStore) ListAccessTokens(ctx context.Context, userID string, limit int) ([]deviceauth4ovdb.StoredAccessToken, error) {
+	if userID == "" || limit <= 0 {
+		return nil, errors.New("user identity and positive limit are required")
+	}
+	return s.queryAccessTokens(ctx, "userId", userID, limit)
+}
+
+func (s *DeviceAuthStore) queryAccessTokens(ctx context.Context, field string, value any, limit int) ([]deviceauth4ovdb.StoredAccessToken, error) {
+	collection := dal.NewRootCollectionRef(deviceAccessTokensCollection, "")
+	query := dal.From(collection).NewQuery().
+		WhereField(field, dal.Equal, value).
+		Limit(limit).
+		SelectIntoRecord(func() record.Record {
+			return record.NewRecordWithIncompleteKey(
+				deviceAccessTokensCollection,
+				reflect.String,
+				new(deviceauth4ovdb.AccessToken),
+			)
+		})
+	records, err := dal.ExecuteQueryAndReadAllToRecords(ctx, query, s.db)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]deviceauth4ovdb.StoredAccessToken, 0, len(records))
+	for _, item := range records {
+		id, ok := item.Key().ID.(string)
+		if !ok || id == "" {
+			return nil, errors.New("stored access token has an invalid record identity")
+		}
+		token, ok := item.Data().(*deviceauth4ovdb.AccessToken)
+		if !ok || token == nil {
+			return nil, errors.New("stored access token has invalid data")
+		}
+		if err := token.Validate(); err != nil {
+			return nil, fmt.Errorf("invalid stored access token: %w", err)
+		}
+		items = append(items, deviceauth4ovdb.StoredAccessToken{ID: id, Token: cloneAccessToken(token)})
+	}
+	return items, nil
+}
+
 func (s *DeviceAuthStore) RevokeAccessToken(ctx context.Context, accessTokenID string, now time.Time) error {
 	return s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		token := new(deviceauth4ovdb.AccessToken)
@@ -231,6 +291,36 @@ func (s *DeviceAuthStore) RevokeAccessToken(ctx context.Context, accessTokenID s
 		}
 		return nil
 	})
+}
+
+func (s *DeviceAuthStore) RevokeAccessTokenForUser(ctx context.Context, accessTokenID, userID string, now time.Time) (resultErr error) {
+	if accessTokenID == "" || userID == "" {
+		return deviceauth4ovdb.ErrAuthorizedDeviceNotFound
+	}
+	err := s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		token := new(deviceauth4ovdb.AccessToken)
+		tokenRecord := record.NewRecordWithData(accessTokenKey(accessTokenID), token)
+		if getErr := tx.Get(ctx, tokenRecord); getErr != nil {
+			if record.IsNotFound(getErr) {
+				resultErr = deviceauth4ovdb.ErrAuthorizedDeviceNotFound
+				return nil
+			}
+			return getErr
+		}
+		if token.UserID != userID {
+			resultErr = deviceauth4ovdb.ErrAuthorizedDeviceNotFound
+			return nil
+		}
+		if token.RevokedAt == nil {
+			token.RevokedAt = timePointer(now)
+			return tx.Set(ctx, tokenRecord)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return resultErr
 }
 
 func (s *DeviceAuthStore) TouchAccessToken(ctx context.Context, accessTokenID string, now time.Time) (resultErr error) {

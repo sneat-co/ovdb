@@ -21,6 +21,7 @@ func TestDeviceAuthStoreLifecycleAndPolling(t *testing.T) {
 	now := time.Date(2026, 8, 31, 12, 0, 0, 0, time.UTC)
 	authorization := &deviceauth4ovdb.Authorization{
 		ClientID: deviceauth4ovdb.ClientIDOvdbCLI, Scopes: []string{deviceauth4ovdb.ScopeAccountRead},
+		Device: deviceauth4ovdb.DeviceInfo{Name: "Test Mac", OS: "darwin", Arch: "arm64", ClientVersion: "0.2.0"},
 		Status: deviceauth4ovdb.AuthorizationPending, CreatedAt: now, ExpiresAt: now.Add(10 * time.Minute), PollIntervalSeconds: 5,
 	}
 	ref := &deviceauth4ovdb.UserCodeRef{AuthorizationID: "device-hash", ExpiresAt: authorization.ExpiresAt}
@@ -48,7 +49,8 @@ func TestDeviceAuthStoreLifecycleAndPolling(t *testing.T) {
 		t.Fatal(err)
 	}
 	token := &deviceauth4ovdb.AccessToken{
-		ClientID: deviceauth4ovdb.ClientIDOvdbCLI, CreatedAt: now.Add(3 * time.Second), ExpiresAt: now.Add(365 * 24 * time.Hour),
+		DeviceID: "dvc_test", ClientID: deviceauth4ovdb.ClientIDOvdbCLI,
+		CreatedAt: now.Add(3 * time.Second), ExpiresAt: now.Add(365 * 24 * time.Hour),
 	}
 	issued, err := store.ExchangeAuthorization(ctx, "device-hash", "token-hash", deviceauth4ovdb.ClientIDOvdbCLI, token, now.Add(3*time.Second))
 	if err != nil || issued.Outcome != deviceauth4ovdb.ExchangeIssued || issued.Token.UserID != "user-1" {
@@ -60,20 +62,37 @@ func TestDeviceAuthStoreLifecycleAndPolling(t *testing.T) {
 	}
 
 	loaded, err := store.GetAccessToken(ctx, "token-hash", now.Add(5*time.Second))
-	if err != nil || loaded.UserID != "user-1" {
+	if err != nil || loaded.UserID != "user-1" || loaded.Device.Name != "Test Mac" {
 		t.Fatalf("load token = %+v, %v", loaded, err)
+	}
+	listed, err := store.ListAccessTokens(ctx, "user-1", 10)
+	if err != nil || len(listed) != 1 || listed[0].ID != "token-hash" {
+		t.Fatalf("list user tokens = %+v, %v", listed, err)
+	}
+	byDevice, err := store.GetAccessTokenByDeviceID(ctx, "dvc_test")
+	if err != nil || byDevice.ID != "token-hash" {
+		t.Fatalf("get token by device = %+v, %v", byDevice, err)
+	}
+	if err = store.RevokeAccessTokenForUser(ctx, "token-hash", "other-user", now.Add(6*time.Second)); !errors.Is(err, deviceauth4ovdb.ErrAuthorizedDeviceNotFound) {
+		t.Fatalf("foreign user revocation = %v", err)
 	}
 	if err = store.TouchAccessToken(ctx, "token-hash", now.Add(6*time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if err = store.RevokeAccessToken(ctx, "token-hash", now.Add(7*time.Second)); err != nil {
+	if err = store.RevokeAccessTokenForUser(ctx, "token-hash", "user-1", now.Add(7*time.Second)); err != nil {
 		t.Fatal(err)
+	}
+	if err = store.RevokeAccessToken(ctx, "token-hash", now.Add(7*time.Second)); err != nil {
+		t.Fatalf("second token revocation should be idempotent: %v", err)
 	}
 	if _, err = store.GetAccessToken(ctx, "token-hash", now.Add(8*time.Second)); !errors.Is(err, deviceauth4ovdb.ErrInvalidToken) {
 		t.Fatalf("revoked token = %v", err)
 	}
 	if err = store.RevokeAccessToken(ctx, "missing", now); err != nil {
 		t.Fatalf("unknown token revocation should be idempotent: %v", err)
+	}
+	if _, err = store.GetAccessTokenByDeviceID(ctx, "missing"); !errors.Is(err, deviceauth4ovdb.ErrAuthorizedDeviceNotFound) {
+		t.Fatalf("unknown authorized device = %v", err)
 	}
 }
 
@@ -131,6 +150,9 @@ func TestDeviceAuthStoreValidation(t *testing.T) {
 	}
 	if err = store.CreateAuthorization(context.Background(), "", "", nil, nil); err == nil {
 		t.Fatal("expected invalid authorization rejection")
+	}
+	if _, err = store.ListAccessTokens(context.Background(), "", 0); err == nil {
+		t.Fatal("expected invalid access token list request rejection")
 	}
 	if cloneDeviceAuthorization(nil) != nil || cloneAccessToken(nil) != nil {
 		t.Fatal("nil clones must remain nil")

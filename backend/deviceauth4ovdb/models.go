@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -34,13 +36,53 @@ const (
 )
 
 var (
-	ErrAuthorizationNotFound = errors.New("device authorization not found")
-	ErrAuthorizationExpired  = errors.New("device authorization expired")
-	ErrAuthorizationDecided  = errors.New("device authorization already decided")
-	ErrInvalidClient         = errors.New("invalid OAuth client")
-	ErrInvalidScope          = errors.New("invalid OAuth scope")
-	ErrInvalidToken          = errors.New("invalid access token")
+	ErrAuthorizationNotFound    = errors.New("device authorization not found")
+	ErrAuthorizationExpired     = errors.New("device authorization expired")
+	ErrAuthorizationDecided     = errors.New("device authorization already decided")
+	ErrInvalidClient            = errors.New("invalid OAuth client")
+	ErrInvalidScope             = errors.New("invalid OAuth scope")
+	ErrInvalidDeviceInfo        = errors.New("invalid device metadata")
+	ErrInvalidToken             = errors.New("invalid access token")
+	ErrAuthorizedDeviceNotFound = errors.New("authorized device not found")
 )
+
+// DeviceInfo is optional, untrusted metadata supplied by the requesting CLI.
+// It is displayed during consent and retained with the resulting grant.
+type DeviceInfo struct {
+	Name          string `json:"name,omitempty" firestore:"name,omitempty"`
+	OS            string `json:"os,omitempty" firestore:"os,omitempty"`
+	Arch          string `json:"arch,omitempty" firestore:"arch,omitempty"`
+	ClientVersion string `json:"client_version,omitempty" firestore:"clientVersion,omitempty"`
+}
+
+func (v DeviceInfo) Normalize() DeviceInfo {
+	v.Name = strings.TrimSpace(v.Name)
+	v.OS = strings.TrimSpace(v.OS)
+	v.Arch = strings.TrimSpace(v.Arch)
+	v.ClientVersion = strings.TrimSpace(v.ClientVersion)
+	return v
+}
+
+func (v DeviceInfo) Validate() error {
+	v = v.Normalize()
+	for name, value := range map[string]struct {
+		text string
+		max  int
+	}{
+		"device name":      {text: v.Name, max: 120},
+		"operating system": {text: v.OS, max: 32},
+		"architecture":     {text: v.Arch, max: 32},
+		"client version":   {text: v.ClientVersion, max: 64},
+	} {
+		if utf8.RuneCountInString(value.text) > value.max {
+			return fmt.Errorf("%s must be at most %d characters", name, value.max)
+		}
+		if strings.IndexFunc(value.text, unicode.IsControl) >= 0 {
+			return fmt.Errorf("%s must not contain control characters", name)
+		}
+	}
+	return nil
+}
 
 type Client struct {
 	ID             string
@@ -64,6 +106,7 @@ func RegisteredClient(id string) (Client, bool) {
 
 type Authorization struct {
 	ClientID            string              `json:"clientId" firestore:"clientId"`
+	Device              DeviceInfo          `json:"device,omitempty" firestore:"device,omitempty"`
 	Scopes              []string            `json:"scopes" firestore:"scopes"`
 	Status              AuthorizationStatus `json:"status" firestore:"status"`
 	UserID              string              `json:"userId,omitempty" firestore:"userId,omitempty"`
@@ -81,6 +124,9 @@ func (v Authorization) Validate() error {
 	}
 	if len(v.Scopes) == 0 {
 		return ErrInvalidScope
+	}
+	if err := v.Device.Validate(); err != nil {
+		return fmt.Errorf("invalid device metadata: %w", err)
 	}
 	if v.Status == "" || v.CreatedAt.IsZero() || !v.ExpiresAt.After(v.CreatedAt) {
 		return errors.New("authorization status and time window are required")
@@ -108,8 +154,10 @@ func (v UserCodeRef) Validate() error {
 
 type AccessToken struct {
 	AuthorizationID string     `json:"authorizationId" firestore:"authorizationId"`
+	DeviceID        string     `json:"deviceId,omitempty" firestore:"deviceId,omitempty"`
 	ClientID        string     `json:"clientId" firestore:"clientId"`
 	UserID          string     `json:"userId" firestore:"userId"`
+	Device          DeviceInfo `json:"device,omitempty" firestore:"device,omitempty"`
 	Scopes          []string   `json:"scopes" firestore:"scopes"`
 	CreatedAt       time.Time  `json:"createdAt" firestore:"createdAt"`
 	ExpiresAt       time.Time  `json:"expiresAt" firestore:"expiresAt"`
@@ -127,7 +175,15 @@ func (v AccessToken) Validate() error {
 	if len(v.Scopes) == 0 || v.CreatedAt.IsZero() || !v.ExpiresAt.After(v.CreatedAt) {
 		return errors.New("access token scopes and time window are required")
 	}
+	if err := v.Device.Validate(); err != nil {
+		return fmt.Errorf("invalid device metadata: %w", err)
+	}
 	return nil
+}
+
+type StoredAccessToken struct {
+	ID    string
+	Token *AccessToken
 }
 
 type ExchangeOutcome string
@@ -168,8 +224,38 @@ type PreviewResponse struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	} `json:"client"`
+	Device    DeviceInfo    `json:"device,omitempty"`
 	Scopes    []ScopeDetail `json:"scopes"`
 	ExpiresAt time.Time     `json:"expires_at"`
+}
+
+type AuthorizedDeviceStatus string
+
+const (
+	AuthorizedDeviceActive  AuthorizedDeviceStatus = "active"
+	AuthorizedDeviceRevoked AuthorizedDeviceStatus = "revoked"
+	AuthorizedDeviceExpired AuthorizedDeviceStatus = "expired"
+)
+
+type AuthorizedDevice struct {
+	ID     string `json:"id"`
+	Client struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	} `json:"client"`
+	Device       DeviceInfo             `json:"device,omitempty"`
+	Scopes       []ScopeDetail          `json:"scopes"`
+	AuthorizedAt time.Time              `json:"authorized_at"`
+	LastUsedAt   *time.Time             `json:"last_used_at,omitempty"`
+	ExpiresAt    time.Time              `json:"expires_at"`
+	RevokedAt    *time.Time             `json:"revoked_at,omitempty"`
+	Status       AuthorizedDeviceStatus `json:"status"`
+	CanRevoke    bool                   `json:"can_revoke"`
+}
+
+type AuthorizedDevicesResponse struct {
+	Devices []AuthorizedDevice `json:"devices"`
+	HasMore bool               `json:"has_more"`
 }
 
 type TokenResponse struct {

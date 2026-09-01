@@ -27,9 +27,13 @@ type fakeDeviceAuthService struct {
 	err             error
 	decisionUserID  string
 	revokedToken    string
+	startDevice     deviceauth4ovdb.DeviceInfo
+	listUserID      string
+	revokedDeviceID string
 }
 
-func (f *fakeDeviceAuthService) Start(context.Context, string, []string) (deviceauth4ovdb.StartResponse, error) {
+func (f *fakeDeviceAuthService) Start(_ context.Context, _ string, _ []string, device deviceauth4ovdb.DeviceInfo) (deviceauth4ovdb.StartResponse, error) {
+	f.startDevice = device
 	return f.startResponse, f.err
 }
 func (f *fakeDeviceAuthService) Preview(context.Context, string) (deviceauth4ovdb.PreviewResponse, error) {
@@ -47,6 +51,15 @@ func (f *fakeDeviceAuthService) Authenticate(context.Context, string) (deviceaut
 }
 func (f *fakeDeviceAuthService) Revoke(_ context.Context, token string) error {
 	f.revokedToken = token
+	return f.err
+}
+func (f *fakeDeviceAuthService) ListAuthorizedDevices(_ context.Context, userID string) (deviceauth4ovdb.AuthorizedDevicesResponse, error) {
+	f.listUserID = userID
+	return deviceauth4ovdb.AuthorizedDevicesResponse{}, f.err
+}
+func (f *fakeDeviceAuthService) RevokeAuthorizedDevice(_ context.Context, userID, deviceID string) error {
+	f.listUserID = userID
+	f.revokedDeviceID = deviceID
 	return f.err
 }
 
@@ -70,11 +83,15 @@ func TestDeviceAuthHTTPJourney(t *testing.T) {
 
 	code := formRequest(t, httpPostDeviceAuthorizationCode, "/v0/ovdb/device_auth/code", url.Values{
 		"client_id": {deviceauth4ovdb.ClientIDOvdbCLI}, "scope": {deviceauth4ovdb.ScopeAccountRead},
+		"device_name": {"Test Mac"}, "os": {"darwin"}, "arch": {"arm64"}, "client_version": {"0.2.0"},
 	})
 	if code.Code != http.StatusOK || !strings.Contains(code.Body.String(), "BCDF-GHJK") {
 		t.Fatalf("code response = %d %s", code.Code, code.Body.String())
 	}
 	assertNoStore(t, code)
+	if service.startDevice.Name != "Test Mac" || service.startDevice.ClientVersion != "0.2.0" {
+		t.Fatalf("start device metadata = %+v", service.startDevice)
+	}
 
 	preview := httptest.NewRecorder()
 	previewRequest := httptest.NewRequest(http.MethodGet, "/v0/ovdb/device_auth/preview?user_code=BCDF-GHJK", nil)
@@ -103,6 +120,45 @@ func TestDeviceAuthHTTPJourney(t *testing.T) {
 	revoke := formRequest(t, httpPostDeviceAuthorizationRevoke, "/v0/ovdb/device_auth/revoke", url.Values{"token": {"ovdb_token"}})
 	if revoke.Code != http.StatusOK || service.revokedToken != "ovdb_token" {
 		t.Fatalf("revoke response = %d token=%q", revoke.Code, service.revokedToken)
+	}
+}
+
+func TestAuthorizedDevicesUseVerifiedSneatUser(t *testing.T) {
+	setDeviceAuthProxySecret(t)
+	service := new(fakeDeviceAuthService)
+	withDeviceAuthService(t, service)
+	originalContextVerify := verifyRequestAndCreateUserContext
+	originalBodyVerify := verifyAuthenticatedRequestAndDecodeBody
+	t.Cleanup(func() {
+		verifyRequestAndCreateUserContext = originalContextVerify
+		verifyAuthenticatedRequestAndDecodeBody = originalBodyVerify
+	})
+	verifyRequestAndCreateUserContext = func(_ http.ResponseWriter, r *http.Request, _ verify.RequestOptions) (facade.ContextWithUser, error) {
+		return facade.NewContextWithUserID(r.Context(), "sneat-user-1"), nil
+	}
+	verifyAuthenticatedRequestAndDecodeBody = func(_ http.ResponseWriter, r *http.Request, _ verify.RequestOptions, request facade.Request) (facade.ContextWithUser, error) {
+		if err := json.NewDecoder(r.Body).Decode(request); err != nil {
+			return nil, err
+		}
+		return facade.NewContextWithUserID(r.Context(), "sneat-user-1"), nil
+	}
+
+	listRequest := httptest.NewRequest(http.MethodGet, "/v0/ovdb/device_auth/devices", nil)
+	listRequest.Header.Set(deviceAuthProxySecretHeader, "test-proxy-secret")
+	list := httptest.NewRecorder()
+	httpGetAuthorizedDevices(list, listRequest)
+	if list.Code != http.StatusOK || service.listUserID != "sneat-user-1" {
+		t.Fatalf("authorized devices = %d user=%q body=%s", list.Code, service.listUserID, list.Body.String())
+	}
+	assertNoStore(t, list)
+
+	revokeRequest := httptest.NewRequest(http.MethodPost, "/v0/ovdb/device_auth/devices/revoke", strings.NewReader(`{"device_id":"dvc_test"}`))
+	revokeRequest.Header.Set("Content-Type", "application/json")
+	revokeRequest.Header.Set(deviceAuthProxySecretHeader, "test-proxy-secret")
+	revoke := httptest.NewRecorder()
+	httpPostRevokeAuthorizedDevice(revoke, revokeRequest)
+	if revoke.Code != http.StatusOK || service.revokedDeviceID != "dvc_test" || service.listUserID != "sneat-user-1" {
+		t.Fatalf("revoke authorized device = %d user=%q device=%q body=%s", revoke.Code, service.listUserID, service.revokedDeviceID, revoke.Body.String())
 	}
 }
 
@@ -153,6 +209,9 @@ func TestDeviceAuthHTTPErrors(t *testing.T) {
 	}
 	if err := (deviceAuthorizationDecisionRequest{UserCode: "BCDF-GHJK", Decision: deviceauth4ovdb.DecisionApprove}).Validate(); err != nil {
 		t.Fatal(err)
+	}
+	if err := (authorizedDeviceRevocationRequest{}).Validate(); err == nil {
+		t.Fatal("expected empty authorized-device revocation rejection")
 	}
 	service := &fakeDeviceAuthService{err: deviceauth4ovdb.ErrInvalidClient}
 	withDeviceAuthService(t, service)

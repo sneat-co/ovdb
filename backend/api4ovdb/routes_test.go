@@ -19,6 +19,8 @@ func TestRegisterHttpRoutes(t *testing.T) {
 		{http.MethodPost, "/v0/ovdb/device_auth/revoke"},
 		{http.MethodGet, "/v0/ovdb/device_auth/preview"},
 		{http.MethodPost, "/v0/ovdb/device_auth/decision"},
+		{http.MethodGet, "/v0/ovdb/device_auth/devices"},
+		{http.MethodPost, "/v0/ovdb/device_auth/devices/revoke"},
 		{http.MethodPost, "/v0/ovdb/github_connection/start"},
 		{http.MethodPost, "/v0/ovdb/github_connection/restart"},
 		{http.MethodPost, "/v0/ovdb/github_connection/complete"},

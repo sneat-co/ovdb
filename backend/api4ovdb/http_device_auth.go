@@ -24,12 +24,14 @@ const maxDeviceAuthRequestBytes = 16 * 1024
 const deviceAuthProxySecretHeader = "X-OVDB-Proxy-Secret"
 
 type deviceAuthService interface {
-	Start(ctx context.Context, clientID string, requestedScopes []string) (deviceauth4ovdb.StartResponse, error)
+	Start(ctx context.Context, clientID string, requestedScopes []string, device deviceauth4ovdb.DeviceInfo) (deviceauth4ovdb.StartResponse, error)
 	Preview(ctx context.Context, rawUserCode string) (deviceauth4ovdb.PreviewResponse, error)
 	Decide(ctx context.Context, rawUserCode, userID string, decision deviceauth4ovdb.Decision) error
 	Exchange(ctx context.Context, clientID, deviceCode string) (deviceauth4ovdb.TokenResponse, deviceauth4ovdb.ExchangeOutcome, error)
 	Authenticate(ctx context.Context, rawToken string) (deviceauth4ovdb.UserInfoResponse, error)
 	Revoke(ctx context.Context, rawToken string) error
+	ListAuthorizedDevices(ctx context.Context, userID string) (deviceauth4ovdb.AuthorizedDevicesResponse, error)
+	RevokeAuthorizedDevice(ctx context.Context, userID, deviceID string) error
 }
 
 var newDeviceAuthService = func(ctx context.Context) (deviceAuthService, error) {
@@ -39,6 +41,17 @@ var newDeviceAuthService = func(ctx context.Context) (deviceAuthService, error) 
 type deviceAuthorizationDecisionRequest struct {
 	UserCode string                   `json:"user_code"`
 	Decision deviceauth4ovdb.Decision `json:"decision"`
+}
+
+type authorizedDeviceRevocationRequest struct {
+	DeviceID string `json:"device_id"`
+}
+
+func (r authorizedDeviceRevocationRequest) Validate() error {
+	if strings.TrimSpace(r.DeviceID) == "" {
+		return errors.New("device_id is required")
+	}
+	return nil
 }
 
 func (r deviceAuthorizationDecisionRequest) Validate() error {
@@ -69,16 +82,68 @@ func httpPostDeviceAuthorizationCode(w http.ResponseWriter, r *http.Request) {
 		writeOAuthError(w, "temporarily_unavailable", "Device authorization is not configured.", http.StatusServiceUnavailable)
 		return
 	}
-	response, err := service.Start(r.Context(), form.Get("client_id"), strings.Fields(form.Get("scope")))
+	device := deviceauth4ovdb.DeviceInfo{
+		Name: form.Get("device_name"), OS: form.Get("os"), Arch: form.Get("arch"),
+		ClientVersion: form.Get("client_version"),
+	}
+	response, err := service.Start(r.Context(), form.Get("client_id"), strings.Fields(form.Get("scope")), device)
 	switch {
 	case errors.Is(err, deviceauth4ovdb.ErrInvalidClient):
 		writeOAuthError(w, "invalid_client", "unknown OAuth client", http.StatusUnauthorized)
 	case errors.Is(err, deviceauth4ovdb.ErrInvalidScope):
 		writeOAuthError(w, "invalid_scope", "the requested scope is not registered for this client", http.StatusBadRequest)
+	case errors.Is(err, deviceauth4ovdb.ErrInvalidDeviceInfo):
+		writeOAuthError(w, "invalid_request", "device metadata is invalid", http.StatusBadRequest)
 	case err != nil:
 		writeOAuthError(w, "temporarily_unavailable", "Device authorization could not be started.", http.StatusServiceUnavailable)
 	default:
 		writeDeviceAuthJSON(w, http.StatusOK, response)
+	}
+}
+
+func httpGetAuthorizedDevices(w http.ResponseWriter, r *http.Request) {
+	if !requireDeviceAuthProxy(w, r) {
+		return
+	}
+	ctx, err := verifyRequestAndCreateUserContext(w, r, verify.NoContentAuthRequired)
+	if err != nil {
+		return
+	}
+	service, err := newDeviceAuthService(ctx)
+	if err != nil {
+		writeDeviceAuthJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Device authorization is not configured."})
+		return
+	}
+	response, err := service.ListAuthorizedDevices(ctx, ctx.User().GetUserID())
+	if err != nil {
+		writeDeviceAuthJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Authorized devices could not be loaded."})
+		return
+	}
+	writeDeviceAuthJSON(w, http.StatusOK, response)
+}
+
+func httpPostRevokeAuthorizedDevice(w http.ResponseWriter, r *http.Request) {
+	if !requireDeviceAuthProxy(w, r) {
+		return
+	}
+	var request authorizedDeviceRevocationRequest
+	ctx, err := verifyAuthenticatedRequestAndDecodeBody(w, r, verify.DefaultJsonWithAuthRequired, &request)
+	if err != nil {
+		return
+	}
+	service, err := newDeviceAuthService(ctx)
+	if err != nil {
+		writeDeviceAuthJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Device authorization is not configured."})
+		return
+	}
+	err = service.RevokeAuthorizedDevice(ctx, ctx.User().GetUserID(), request.DeviceID)
+	switch {
+	case errors.Is(err, deviceauth4ovdb.ErrAuthorizedDeviceNotFound):
+		writeDeviceAuthJSON(w, http.StatusNotFound, map[string]string{"error": "That authorized device was not found."})
+	case err != nil:
+		writeDeviceAuthJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "The authorized device could not be revoked."})
+	default:
+		writeDeviceAuthJSON(w, http.StatusOK, map[string]string{"device_id": request.DeviceID, "status": "revoked"})
 	}
 }
 

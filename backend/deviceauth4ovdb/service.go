@@ -20,6 +20,8 @@ import (
 const (
 	defaultAuthorizationTTL = 10 * time.Minute
 	defaultPollInterval     = 5 * time.Second
+	authorizedDevicesLimit  = 100
+	legacyDeviceSearchLimit = 500
 	maxUserCodeAttempts     = 5
 	userCodeAlphabet        = "BCDFGHJKLMNPQRSTVWXYZ23456789"
 )
@@ -32,7 +34,10 @@ type Store interface {
 	DecideAuthorization(ctx context.Context, userCodeLookupID, userID string, decision Decision, now time.Time) error
 	ExchangeAuthorization(ctx context.Context, authorizationID, accessTokenID, clientID string, token *AccessToken, now time.Time) (ExchangeResult, error)
 	GetAccessToken(ctx context.Context, accessTokenID string, now time.Time) (*AccessToken, error)
+	GetAccessTokenByDeviceID(ctx context.Context, deviceID string) (*StoredAccessToken, error)
+	ListAccessTokens(ctx context.Context, userID string, limit int) ([]StoredAccessToken, error)
 	RevokeAccessToken(ctx context.Context, accessTokenID string, now time.Time) error
+	RevokeAccessTokenForUser(ctx context.Context, accessTokenID, userID string, now time.Time) error
 	TouchAccessToken(ctx context.Context, accessTokenID string, now time.Time) error
 }
 
@@ -85,7 +90,7 @@ func DecodePepper(encoded string) ([]byte, error) {
 	return pepper, nil
 }
 
-func (s *Service) Start(ctx context.Context, clientID string, requestedScopes []string) (StartResponse, error) {
+func (s *Service) Start(ctx context.Context, clientID string, requestedScopes []string, device DeviceInfo) (StartResponse, error) {
 	client, ok := RegisteredClient(strings.TrimSpace(clientID))
 	if !ok {
 		return StartResponse{}, ErrInvalidClient
@@ -93,6 +98,10 @@ func (s *Service) Start(ctx context.Context, clientID string, requestedScopes []
 	scopes, err := resolveScopes(client, requestedScopes)
 	if err != nil {
 		return StartResponse{}, err
+	}
+	device = device.Normalize()
+	if err = device.Validate(); err != nil {
+		return StartResponse{}, fmt.Errorf("%w: %v", ErrInvalidDeviceInfo, err)
 	}
 	now := s.now().UTC()
 	expiresAt := now.Add(defaultAuthorizationTTL)
@@ -108,7 +117,7 @@ func (s *Service) Start(ctx context.Context, clientID string, requestedScopes []
 		authorizationID := s.lookupID("device", deviceCode)
 		userCodeLookupID := s.lookupID("user", normalizeUserCode(userCode))
 		authorization := &Authorization{
-			ClientID: client.ID, Scopes: scopes, Status: AuthorizationPending,
+			ClientID: client.ID, Device: device, Scopes: scopes, Status: AuthorizationPending,
 			CreatedAt: now, ExpiresAt: expiresAt, PollIntervalSeconds: int(defaultPollInterval / time.Second),
 		}
 		ref := &UserCodeRef{AuthorizationID: authorizationID, ExpiresAt: expiresAt}
@@ -155,6 +164,7 @@ func (s *Service) Preview(ctx context.Context, rawUserCode string) (PreviewRespo
 	response := PreviewResponse{UserCode: formatUserCode(userCode), Scopes: details, ExpiresAt: authorization.ExpiresAt}
 	response.Client.ID = client.ID
 	response.Client.Name = client.DisplayName
+	response.Device = authorization.Device
 	return response, nil
 }
 
@@ -182,9 +192,13 @@ func (s *Service) Exchange(ctx context.Context, clientID, deviceCode string) (To
 	}
 	now := s.now().UTC()
 	client, _ := RegisteredClient(clientID)
-	token := &AccessToken{ClientID: clientID, CreatedAt: now, ExpiresAt: now.Add(client.AccessTokenTTL)}
+	authorizationID := s.lookupID("device", deviceCode)
+	token := &AccessToken{
+		DeviceID: s.deviceID(authorizationID), ClientID: clientID,
+		CreatedAt: now, ExpiresAt: now.Add(client.AccessTokenTTL),
+	}
 	result, err := s.store.ExchangeAuthorization(
-		ctx, s.lookupID("device", deviceCode), s.lookupID("token", rawToken), clientID, token, now,
+		ctx, authorizationID, s.lookupID("token", rawToken), clientID, token, now,
 	)
 	if err != nil {
 		return TokenResponse{}, ExchangeInvalid, err
@@ -222,6 +236,111 @@ func (s *Service) Revoke(ctx context.Context, rawToken string) error {
 		return nil
 	}
 	return s.store.RevokeAccessToken(ctx, s.lookupID("token", rawToken), s.now().UTC())
+}
+
+func (s *Service) ListAuthorizedDevices(ctx context.Context, userID string) (AuthorizedDevicesResponse, error) {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return AuthorizedDevicesResponse{}, ErrAuthorizedDeviceNotFound
+	}
+	stored, err := s.store.ListAccessTokens(ctx, userID, authorizedDevicesLimit+1)
+	if err != nil {
+		return AuthorizedDevicesResponse{}, err
+	}
+	sort.Slice(stored, func(i, j int) bool {
+		return stored[i].Token.CreatedAt.After(stored[j].Token.CreatedAt)
+	})
+	response := AuthorizedDevicesResponse{HasMore: len(stored) > authorizedDevicesLimit}
+	if response.HasMore {
+		stored = stored[:authorizedDevicesLimit]
+	}
+	response.Devices = make([]AuthorizedDevice, 0, len(stored))
+	now := s.now().UTC()
+	for _, item := range stored {
+		device, mapErr := s.authorizedDevice(item.Token, now)
+		if mapErr != nil {
+			return AuthorizedDevicesResponse{}, mapErr
+		}
+		response.Devices = append(response.Devices, device)
+	}
+	return response, nil
+}
+
+func (s *Service) RevokeAuthorizedDevice(ctx context.Context, userID, deviceID string) error {
+	userID = strings.TrimSpace(userID)
+	deviceID = strings.TrimSpace(deviceID)
+	if userID == "" || !strings.HasPrefix(deviceID, "dvc_") {
+		return ErrAuthorizedDeviceNotFound
+	}
+	stored, err := s.store.GetAccessTokenByDeviceID(ctx, deviceID)
+	if err == nil {
+		if stored.Token == nil || stored.Token.UserID != userID {
+			return ErrAuthorizedDeviceNotFound
+		}
+		return s.store.RevokeAccessTokenForUser(ctx, stored.ID, userID, s.now().UTC())
+	}
+	if !errors.Is(err, ErrAuthorizedDeviceNotFound) {
+		return err
+	}
+
+	// Tokens issued before device IDs were persisted remain revocable. Their
+	// public ID is deterministically derived from the authorization lookup ID;
+	// the internal token lookup ID never leaves the backend.
+	legacy, err := s.store.ListAccessTokens(ctx, userID, legacyDeviceSearchLimit)
+	if err != nil {
+		return err
+	}
+	for _, item := range legacy {
+		if item.Token == nil || item.Token.DeviceID != "" {
+			continue
+		}
+		if hmac.Equal([]byte(s.deviceID(item.Token.AuthorizationID)), []byte(deviceID)) {
+			return s.store.RevokeAccessTokenForUser(ctx, item.ID, userID, s.now().UTC())
+		}
+	}
+	return ErrAuthorizedDeviceNotFound
+}
+
+func (s *Service) authorizedDevice(token *AccessToken, now time.Time) (AuthorizedDevice, error) {
+	if token == nil {
+		return AuthorizedDevice{}, errors.New("stored access token is required")
+	}
+	client, ok := RegisteredClient(token.ClientID)
+	if !ok {
+		return AuthorizedDevice{}, ErrInvalidClient
+	}
+	details, err := scopeDetails(token.Scopes)
+	if err != nil {
+		return AuthorizedDevice{}, err
+	}
+	deviceID := token.DeviceID
+	if deviceID == "" {
+		deviceID = s.deviceID(token.AuthorizationID)
+	}
+	response := AuthorizedDevice{
+		ID: deviceID, Device: token.Device, Scopes: details,
+		AuthorizedAt: token.CreatedAt, LastUsedAt: token.LastUsedAt,
+		ExpiresAt: token.ExpiresAt, RevokedAt: token.RevokedAt,
+	}
+	response.Client.ID = client.ID
+	response.Client.Name = client.DisplayName
+	switch {
+	case token.RevokedAt != nil:
+		response.Status = AuthorizedDeviceRevoked
+	case !now.Before(token.ExpiresAt):
+		response.Status = AuthorizedDeviceExpired
+	default:
+		response.Status = AuthorizedDeviceActive
+		response.CanRevoke = true
+	}
+	return response, nil
+}
+
+func (s *Service) deviceID(authorizationID string) string {
+	mac := hmac.New(sha256.New, s.pepper)
+	_, _ = io.WriteString(mac, "ovdb-authorized-device-v1\x00")
+	_, _ = io.WriteString(mac, authorizationID)
+	return "dvc_" + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
 func (s *Service) lookupID(kind, secret string) string {
