@@ -234,6 +234,24 @@ func TestRefreshGitHubConnection(t *testing.T) {
 	if got.ApplicationID != SneatAppApplicationID || got.SpaceID != string(testSpaceID) || got.ConnectionID != request.ConnectionID {
 		t.Fatalf("unexpected service request: %+v", got)
 	}
+	t.Run("not connected yet", func(t *testing.T) {
+		mockWorkers(t, new(fakeTx))
+		mockGitHubService(t, &fakeGitHubConnectionService{err: connection4ovdb.ErrConnectionNotFound}, nil)
+		response, err := RefreshGitHubConnection(ctxWithUser(adminUserID), RefreshGitHubConnectionRequest{
+			SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: testSpaceID},
+		})
+		if err != nil || response.Connection != nil {
+			t.Fatalf("expected an empty successful response, got response=%+v err=%v", response, err)
+		}
+	})
+	t.Run("explicit missing connection", func(t *testing.T) {
+		mockWorkers(t, new(fakeTx))
+		mockGitHubService(t, &fakeGitHubConnectionService{err: connection4ovdb.ErrConnectionNotFound}, nil)
+		response, err := RefreshGitHubConnection(ctxWithUser(adminUserID), request)
+		if !errors.Is(err, connection4ovdb.ErrConnectionNotFound) || response.Connection != nil {
+			t.Fatalf("expected an explicit missing connection error, got response=%+v err=%v", response, err)
+		}
+	})
 	t.Run("non-admin", func(t *testing.T) {
 		mockWorkers(t, new(fakeTx))
 		mockGitHubService(t, new(fakeGitHubConnectionService), nil)
