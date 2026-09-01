@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,6 +53,15 @@ func mockGitHubService(t *testing.T, service githubConnectionService, serviceErr
 	t.Cleanup(func() { newGitHubConnectionService = original })
 	newGitHubConnectionService = func(context.Context) (githubConnectionService, error) {
 		return service, serviceErr
+	}
+}
+
+func mockGitHubConnectionLookup(t *testing.T, connection *connection4ovdb.Connection, lookupErr error) {
+	t.Helper()
+	original := lookupGitHubConnectionForSpace
+	t.Cleanup(func() { lookupGitHubConnectionForSpace = original })
+	lookupGitHubConnectionForSpace = func(context.Context, string, string) (*connection4ovdb.Connection, error) {
+		return connection, lookupErr
 	}
 }
 
@@ -236,12 +246,40 @@ func TestRefreshGitHubConnection(t *testing.T) {
 	}
 	t.Run("not connected yet", func(t *testing.T) {
 		mockWorkers(t, new(fakeTx))
-		mockGitHubService(t, &fakeGitHubConnectionService{err: connection4ovdb.ErrConnectionNotFound}, nil)
+		mockGitHubConnectionLookup(t, nil, connection4ovdb.ErrConnectionNotFound)
+		mockGitHubService(t, nil, errors.New("provider must not be constructed"))
 		response, err := RefreshGitHubConnection(ctxWithUser(adminUserID), RefreshGitHubConnectionRequest{
 			SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: testSpaceID},
 		})
 		if err != nil || response.Connection != nil {
 			t.Fatalf("expected an empty successful response, got response=%+v err=%v", response, err)
+		}
+	})
+	t.Run("connection lookup", func(t *testing.T) {
+		mockWorkers(t, new(fakeTx))
+		found := &connection4ovdb.Connection{ID: "connection-from-space"}
+		mockGitHubConnectionLookup(t, found, nil)
+		service := &fakeGitHubConnectionService{connection: found}
+		mockGitHubService(t, service, nil)
+		response, err := RefreshGitHubConnection(ctxWithUser(adminUserID), RefreshGitHubConnectionRequest{
+			SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: testSpaceID},
+		})
+		if err != nil || response.Connection != found {
+			t.Fatalf("expected the mapped connection, got response=%+v err=%v", response, err)
+		}
+		if service.refreshRequest.ConnectionID != found.ID {
+			t.Fatalf("expected mapped connection id %q, got %+v", found.ID, service.refreshRequest)
+		}
+	})
+	t.Run("connection lookup error", func(t *testing.T) {
+		mockWorkers(t, new(fakeTx))
+		mockGitHubConnectionLookup(t, nil, errors.New("database unavailable"))
+		mockGitHubService(t, nil, errors.New("provider must not be constructed"))
+		response, err := RefreshGitHubConnection(ctxWithUser(adminUserID), RefreshGitHubConnectionRequest{
+			SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: testSpaceID},
+		})
+		if err == nil || response.Connection != nil || !strings.Contains(err.Error(), "database unavailable") {
+			t.Fatalf("expected the lookup error, got response=%+v err=%v", response, err)
 		}
 	})
 	t.Run("explicit missing connection", func(t *testing.T) {
