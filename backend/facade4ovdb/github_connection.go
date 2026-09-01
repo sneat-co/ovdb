@@ -133,6 +133,9 @@ func RefreshGitHubConnection(ctx facade.ContextWithUser, request RefreshGitHubCo
 	connection, err := service.Refresh(ctx, onboarding4ovdb.RefreshRequest{
 		ApplicationID: SneatAppApplicationID, SpaceID: string(request.SpaceID), ConnectionID: request.ConnectionID,
 	})
+	if strings.TrimSpace(request.ConnectionID) == "" && errors.Is(err, connection4ovdb.ErrConnectionNotFound) {
+		return GitHubConnectionResponse{}, nil
+	}
 	return GitHubConnectionResponse{Connection: connection}, err
 }
 
