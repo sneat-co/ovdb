@@ -18,6 +18,9 @@ const (
 	// metadata in Spaces the token subject currently belongs to. It never
 	// grants access to database records or provider credentials.
 	ScopeDatabasesRead = "databases:read"
+	// ScopeDemoWrite permits creating and ending an expiring local Listus demo
+	// session. It grants no access to database records outside that session.
+	ScopeDemoWrite = "demo:write"
 
 	DeviceGrantType = "urn:ietf:params:oauth:grant-type:device_code"
 )
@@ -102,7 +105,7 @@ func RegisteredClient(id string) (Client, bool) {
 	}
 	return Client{
 		ID: id, DisplayName: "OpenVaultDB CLI",
-		AllowedScopes: []string{ScopeAccountRead, ScopeDatabasesRead},
+		AllowedScopes: []string{ScopeAccountRead, ScopeDatabasesRead, ScopeDemoWrite},
 		// Keep old account-only credentials least-privileged. Catalogue access
 		// requires an explicit re-login that requests databases:read.
 		DefaultScopes:  []string{ScopeAccountRead},

@@ -23,6 +23,9 @@ func RegisterHttpRoutes(handle extension.HTTPHandleFunc) {
 	// registrations. The public Cloudflare façade owns the /api paths.
 	handle(http.MethodGet, "/v0/ovdb/cloud/databases", httpGetCloudDatabases)
 	handle(http.MethodGet, "/v0/ovdb/cloud/database", httpGetCloudDatabase)
+	handle(http.MethodPost, "/v0/ovdb/demo/sessions", httpPostDemoSession)
+	handle(http.MethodGet, "/v0/ovdb/demo/session", httpGetDemoSession)
+	handle(http.MethodPost, "/v0/ovdb/demo/session/end", httpPostEndDemoSession)
 
 	// OpenVaultDB Cloud selected-repository connection and data-free onboarding.
 	handle(http.MethodPost, "/v0/ovdb/github_connection/start", httpPostStartGitHubConnection)
