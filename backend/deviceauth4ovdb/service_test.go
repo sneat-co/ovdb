@@ -51,8 +51,11 @@ func (f *fakeStore) ExchangeAuthorization(_ context.Context, authorizationID, _ 
 	if f.exchange.Outcome == ExchangeIssued {
 		token.AuthorizationID = authorizationID
 		token.UserID = "user-1"
-		token.Scopes = []string{ScopeAccountRead}
+		if f.authorization != nil {
+			token.Scopes = append([]string(nil), f.authorization.Scopes...)
+		}
 		f.exchange.Token = token
+		f.token = token
 	}
 	return f.exchange, nil
 }
@@ -232,6 +235,40 @@ func TestAuthorizedDeviceIsolationLegacyAndLimit(t *testing.T) {
 	}
 }
 
+func TestDemoWriteDeviceAuthorizationJourney(t *testing.T) {
+	now := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
+	store := &fakeStore{exchange: ExchangeResult{Outcome: ExchangeIssued}}
+	service := newTestService(t, store, now)
+
+	started, err := service.Start(context.Background(), ClientIDOvdbCLI, []string{ScopeDemoWrite}, DeviceInfo{Name: "Demo CLI", OS: "darwin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := service.Preview(context.Background(), started.UserCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(preview.Scopes) != 1 || preview.Scopes[0].Name != ScopeDemoWrite || preview.Scopes[0].Risk != "high" || !strings.Contains(preview.Scopes[0].Description, "one-hour") {
+		t.Fatalf("demo scope preview=%+v", preview.Scopes)
+	}
+	if err = service.Decide(context.Background(), started.UserCode, "user-1", DecisionApprove); err != nil {
+		t.Fatal(err)
+	}
+	response, outcome, err := service.Exchange(context.Background(), ClientIDOvdbCLI, started.DeviceCode)
+	if err != nil || outcome != ExchangeIssued || response.Scope != ScopeDemoWrite {
+		t.Fatalf("demo exchange=%+v outcome=%s err=%v", response, outcome, err)
+	}
+	identity, err := service.Authenticate(context.Background(), response.AccessToken)
+	if err != nil || identity.Scope != ScopeDemoWrite || identity.Subject != "user-1" {
+		t.Fatalf("demo authenticate=%+v err=%v", identity, err)
+	}
+	store.listed = []StoredAccessToken{{ID: "demo-token", Token: store.exchange.Token}}
+	devices, err := service.ListAuthorizedDevices(context.Background(), "user-1")
+	if err != nil || len(devices.Devices) != 1 || len(devices.Devices[0].Scopes) != 1 || devices.Devices[0].Scopes[0].Name != ScopeDemoWrite {
+		t.Fatalf("demo devices=%+v err=%v", devices, err)
+	}
+}
+
 func TestServiceValidationAndErrors(t *testing.T) {
 	pepper := bytes.Repeat([]byte{1}, 32)
 	if _, err := NewService(nil, Config{Pepper: pepper, PublicOrigin: "https://cloud.openvaultdb.com"}); err == nil {
@@ -333,6 +370,9 @@ func TestModelsValidation(t *testing.T) {
 	}
 	if details, err := scopeDetails([]string{ScopeAccountRead}); err != nil || details[0].Risk != "low" {
 		t.Fatalf("scope detail = %+v, %v", details, err)
+	}
+	if details, err := scopeDetails([]string{ScopeDemoWrite}); err != nil || details[0].Risk != "high" || !strings.Contains(details[0].Description, "Create or repoint") {
+		t.Fatalf("demo scope detail = %+v, %v", details, err)
 	}
 	if _, err := scopeDetails([]string{"unknown"}); !errors.Is(err, ErrInvalidScope) {
 		t.Fatalf("unknown scope detail = %v", err)

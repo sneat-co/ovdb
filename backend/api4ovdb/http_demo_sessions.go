@@ -1,13 +1,16 @@
 package api4ovdb
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 
+	"github.com/sneat-co/ovdb/backend/demo4ovdb"
 	"github.com/sneat-co/ovdb/backend/deviceauth4ovdb"
 	"github.com/sneat-co/ovdb/backend/facade4ovdb"
+	"github.com/sneat-co/sneat-go-core/apicore"
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
 )
 
@@ -31,8 +34,18 @@ func httpPostDemoSession(w http.ResponseWriter, r *http.Request) {
 		writeOAuthError(w, "temporarily_unavailable", "Demo sessions are disabled.", http.StatusServiceUnavailable)
 		return
 	}
-	response, err := controller.Create(r.Context(), identity.Subject, request)
+	trustedCtx := facade4ovdb.WithDemoRemoteClientInfo(r.Context(), apicore.GetRemoteClientInfo(r))
+	response, err := controller.Create(trustedCtx, identity.Subject, request)
 	if err != nil {
+		if errors.Is(err, demo4ovdb.ErrBusy) || errors.Is(err, demo4ovdb.ErrRateLimited) {
+			w.Header().Set("Retry-After", "60")
+			writeOAuthError(w, "slow_down", "Another demo session operation is still settling. Retry shortly.", http.StatusTooManyRequests)
+			return
+		}
+		if errors.Is(err, demo4ovdb.ErrCapacity) || errors.Is(err, demo4ovdb.ErrDisabled) {
+			writeOAuthError(w, "temporarily_unavailable", "Demo session creation is unavailable.", http.StatusServiceUnavailable)
+			return
+		}
 		writeOAuthError(w, "temporarily_unavailable", "Demo session could not be provisioned.", http.StatusServiceUnavailable)
 		return
 	}
@@ -40,10 +53,25 @@ func httpPostDemoSession(w http.ResponseWriter, r *http.Request) {
 }
 
 func httpGetDemoSession(w http.ResponseWriter, r *http.Request) {
+	identity, ok := authenticateDemoSessionRequest(w, r)
+	if !ok {
+		return
+	}
+	getDemoSessionForOwner(w, r, r.Context(), identity.Subject)
+}
+
+// httpGetDemoSessionBrowser is deliberately separate from the public SDK
+// device-token endpoint. The Cloudflare browser relay calls this backend path
+// only after Firebase verification; it never reuses a device credential.
+func httpGetDemoSessionBrowser(w http.ResponseWriter, r *http.Request) {
 	ctx, err := verifyRequestAndCreateUserContext(w, r, verify.NoContentAuthRequired)
 	if err != nil {
 		return
 	}
+	getDemoSessionForOwner(w, r, ctx, ctx.User().GetUserID())
+}
+
+func getDemoSessionForOwner(w http.ResponseWriter, r *http.Request, ctx context.Context, ownerID string) {
 	spaceID := r.URL.Query().Get("spaceId")
 	if !safeDemoID(spaceID) {
 		writeOAuthError(w, "invalid_request", "spaceId is required.", http.StatusBadRequest)
@@ -54,7 +82,7 @@ func httpGetDemoSession(w http.ResponseWriter, r *http.Request) {
 		writeOAuthError(w, "temporarily_unavailable", "Demo sessions are disabled.", http.StatusServiceUnavailable)
 		return
 	}
-	response, err := controller.Get(ctx, ctx.User().GetUserID(), spaceID)
+	response, err := controller.Get(ctx, ownerID, spaceID)
 	if err != nil {
 		writeOAuthError(w, "not_found", "That demo session is unavailable.", http.StatusNotFound)
 		return
@@ -125,7 +153,7 @@ func safeDemoID(value string) bool {
 		return false
 	}
 	for _, c := range value {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' && c != '_' {
 			return false
 		}
 	}

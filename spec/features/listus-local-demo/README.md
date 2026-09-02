@@ -138,6 +138,36 @@ not additional founder rulings. Changes must be coordinated across consumers.
 3. Production credential availability and DNS/Worker-route permissions are
    deployment prerequisites, not permission to weaken authentication or expose
    unguarded origins. If unavailable, ship validated disabled code and report it.
+4. Listus Firebase-token transport to exactly `https://cloud.openvaultdb.com`
+   awaits the user's explicit security approval. No browser adapter is enabled
+   until that decision and its relay review are recorded.
+5. Required-check branch protection is absent on the coordinated contract,
+   SDK, and seed repositories. Their open pull requests must not bypass that
+   missing protection.
+6. A live Cloudflare tunnel probe returned HTTP 403 / Cloudflare code 10000;
+   it created no resources. Scoped server credentials for Tunnel, DNS, and
+   Worker Routes plus a live direct-origin denial proof remain required before
+   enabling the lifecycle.
+7. The expiry sweep requires a Firestore composite index on
+   `ovdbDemoSessions(state ASC, expiresAt ASC)`. The default-database index is
+   proposed in [sneat-co/sneat-firebase#16](https://github.com/sneat-co/sneat-firebase/pull/16);
+   verify its merged deployment before enabling scheduled cleanup.
+8. A Cloudflare create can succeed before its response or resource ID reaches
+   the backend (including a crash immediately after POST). Reservations are
+   therefore marked uncertain before their first external create and retain
+   capacity until exact-name reconciliation proves complete ownership. The
+   reconciliation path fails closed on incomplete or ambiguous Cloudflare lists;
+   exercise it against scoped live credentials before enabling it or claiming
+   operational recovery.
+9. A new device/Firebase identity needs a canonical Sneat platform `users/{uid}`
+   record before it can create the dedicated Space. The backend now uses the
+   trusted Firebase Admin identity plus internal request client metadata to
+   create only a missing canonical profile; prove that path with the enabled
+   host and browser relay before claiming the new-user demo journey.
+10. The disabled host binding does not schedule cleanup, and enabling automatic
+    Cloudflare cleanup while disabled was security-denied. Obtain the recorded
+    operational approval before changing that behavior; enabled composition
+    continues to use the host cron sweep.
 
 ---
 *This document follows the https://specscore.md/feature-specification*

@@ -25,6 +25,7 @@ func TestRegisterHttpRoutes(t *testing.T) {
 		{http.MethodGet, "/v0/ovdb/cloud/database"},
 		{http.MethodPost, "/v0/ovdb/demo/sessions"},
 		{http.MethodGet, "/v0/ovdb/demo/session"},
+		{http.MethodGet, "/v0/ovdb/demo/session/browser"},
 		{http.MethodPost, "/v0/ovdb/demo/session/end"},
 		{http.MethodPost, "/v0/ovdb/github_connection/start"},
 		{http.MethodPost, "/v0/ovdb/github_connection/restart"},
