@@ -78,11 +78,14 @@ and current `sneat/spaces/` path are source facts, not a product-policy choice.
 
 - Seeded backend integration checks cover persisted registration lookup through
   the list and detail GET paths, including current-Space membership removal.
-- Post-release live verification completed device login with `account:read` and
-  `databases:read` in the operating-system keyring. Both `ovdb cloud databases
-  list` and `ovdb cloud databases list --space personal` succeeded with empty
-  arrays. The live catalogue was empty, so this is not evidence of a seeded
-  production detail or membership-removal case.
+- On 2026-09-02, post-release live verification used
+  [openvaultdb/ovdb v0.6.0](https://github.com/openvaultdb/ovdb/releases/tag/v0.6.0).
+  Device login completed with `account:read` and `databases:read` in the
+  operating-system keyring. `ovdb cloud databases list --json` and `ovdb cloud
+  databases list --space personal --json` returned empty arrays; the human
+  list printed `No cloud databases found.` The live catalogue was empty, so
+  this is not evidence of a seeded production detail or membership-removal
+  case.
 
 ## Open Questions
 
