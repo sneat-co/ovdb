@@ -38,7 +38,7 @@ func (f *fakeSpaces) EnsureDemoSpace(context.Context, string, string) (string, e
 type fakeTunnels struct{ deleted []string }
 
 func (f *fakeTunnels) Provision(context.Context, string) (string, string, string, error) {
-	return "https://ovdb-demo-0123456789abcdef.demo.openvaultdb.com/", "origin", "tunnel", nil
+	return "https://ovdb-demo-0123456789abcdef.openvaultdb.com/", "origin", "tunnel", nil
 }
 func (f *fakeTunnels) Delete(_ context.Context, id string) error {
 	f.deleted = append(f.deleted, id)
