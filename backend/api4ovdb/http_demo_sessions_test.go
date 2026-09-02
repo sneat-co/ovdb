@@ -11,6 +11,8 @@ import (
 
 	"github.com/sneat-co/ovdb/backend/deviceauth4ovdb"
 	"github.com/sneat-co/ovdb/backend/facade4ovdb"
+	"github.com/sneat-co/sneat-go-core/apicore/verify"
+	corefacade "github.com/sneat-co/sneat-go-core/facade"
 )
 
 type fakeDemoSessions struct {
@@ -44,6 +46,11 @@ func TestDemoSessionHTTPRequiresScopeAndKeepsSecretsOutOfMetadata(t *testing.T) 
 	withDeviceAuthService(t, service)
 	controller := new(fakeDemoSessions)
 	withDemoSessions(t, controller)
+	originalVerify := verifyRequestAndCreateUserContext
+	t.Cleanup(func() { verifyRequestAndCreateUserContext = originalVerify })
+	verifyRequestAndCreateUserContext = func(_ http.ResponseWriter, r *http.Request, _ verify.RequestOptions) (corefacade.ContextWithUser, error) {
+		return corefacade.NewContextWithUserID(r.Context(), "user_1"), nil
+	}
 	body := bytes.NewBufferString(`{"requestId":"request_1","app":"listus","localPort":6832,"originToken":"origin-secret"}`)
 	request := httptest.NewRequest(http.MethodPost, "/v0/ovdb/demo/sessions", body)
 	request.Header.Set(deviceAuthProxySecretHeader, "test-proxy-secret")

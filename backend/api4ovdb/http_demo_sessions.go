@@ -8,6 +8,7 @@ import (
 
 	"github.com/sneat-co/ovdb/backend/deviceauth4ovdb"
 	"github.com/sneat-co/ovdb/backend/facade4ovdb"
+	"github.com/sneat-co/sneat-go-core/apicore/verify"
 )
 
 const maxDemoSessionRequestBytes = 16 * 1024
@@ -39,8 +40,8 @@ func httpPostDemoSession(w http.ResponseWriter, r *http.Request) {
 }
 
 func httpGetDemoSession(w http.ResponseWriter, r *http.Request) {
-	identity, ok := authenticateDemoSessionRequest(w, r)
-	if !ok {
+	ctx, err := verifyRequestAndCreateUserContext(w, r, verify.NoContentAuthRequired)
+	if err != nil {
 		return
 	}
 	spaceID := r.URL.Query().Get("spaceId")
@@ -48,12 +49,12 @@ func httpGetDemoSession(w http.ResponseWriter, r *http.Request) {
 		writeOAuthError(w, "invalid_request", "spaceId is required.", http.StatusBadRequest)
 		return
 	}
-	controller, err := newDemoSessions(r.Context())
+	controller, err := newDemoSessions(ctx)
 	if err != nil {
 		writeOAuthError(w, "temporarily_unavailable", "Demo sessions are disabled.", http.StatusServiceUnavailable)
 		return
 	}
-	response, err := controller.Get(r.Context(), identity.Subject, spaceID)
+	response, err := controller.Get(ctx, ctx.User().GetUserID(), spaceID)
 	if err != nil {
 		writeOAuthError(w, "not_found", "That demo session is unavailable.", http.StatusNotFound)
 		return
