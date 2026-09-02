@@ -14,6 +14,10 @@ import (
 const (
 	ClientIDOvdbCLI  = "ovdb-cli"
 	ScopeAccountRead = "account:read"
+	// ScopeDatabasesRead permits read-only access to database registration
+	// metadata in Spaces the token subject currently belongs to. It never
+	// grants access to database records or provider credentials.
+	ScopeDatabasesRead = "databases:read"
 
 	DeviceGrantType = "urn:ietf:params:oauth:grant-type:device_code"
 )
@@ -98,7 +102,9 @@ func RegisteredClient(id string) (Client, bool) {
 	}
 	return Client{
 		ID: id, DisplayName: "OpenVaultDB CLI",
-		AllowedScopes:  []string{ScopeAccountRead},
+		AllowedScopes: []string{ScopeAccountRead, ScopeDatabasesRead},
+		// Keep old account-only credentials least-privileged. Catalogue access
+		// requires an explicit re-login that requests databases:read.
 		DefaultScopes:  []string{ScopeAccountRead},
 		AccessTokenTTL: 365 * 24 * time.Hour,
 	}, true
@@ -278,6 +284,8 @@ func scopeDetails(scopes []string) ([]ScopeDetail, error) {
 		switch scope {
 		case ScopeAccountRead:
 			details[i] = ScopeDetail{Name: scope, Description: "Read your OpenVaultDB Cloud account identity.", Risk: "low"}
+		case ScopeDatabasesRead:
+			details[i] = ScopeDetail{Name: scope, Description: "Read database registration metadata in your Spaces; no records or credentials.", Risk: "low"}
 		default:
 			return nil, fmt.Errorf("%w: %s", ErrInvalidScope, scope)
 		}

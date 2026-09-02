@@ -51,13 +51,21 @@ func (s *ConnectionStore) GetConnection(ctx context.Context, id string) (*connec
 }
 
 func (s *ConnectionStore) GetConnectionForSpace(ctx context.Context, applicationID, spaceID string) (*connection4ovdb.Connection, error) {
+	return GetConnectionForSpace(ctx, s.db, applicationID, spaceID)
+}
+
+// GetConnectionForSpace reads the GitHub repository storage binding for a
+// Space through the supplied session. Keeping this helper session-scoped lets
+// the catalogue read current Space authority and persisted registrations in one
+// read-only transaction.
+func GetConnectionForSpace(ctx context.Context, getter dal.ReadSession, applicationID, spaceID string) (*connection4ovdb.Connection, error) {
 	if strings.TrimSpace(applicationID) == "" || strings.TrimSpace(spaceID) == "" {
 		return nil, fmt.Errorf("application and Space ids are required")
 	}
 	ref := new(spaceConnectionRef)
 	key := record.NewKeyWithID(spaceConnectionsCollection, spaceConnectionRefID(applicationID, spaceID))
 	r := record.NewRecordWithData(key, ref)
-	if err := s.db.Get(ctx, r); err != nil {
+	if err := getter.Get(ctx, r); err != nil {
 		if record.IsNotFound(err) {
 			return nil, connection4ovdb.ErrConnectionNotFound
 		}
@@ -66,7 +74,18 @@ func (s *ConnectionStore) GetConnectionForSpace(ctx context.Context, application
 	if ref.ApplicationID != applicationID || ref.SpaceID != spaceID || strings.TrimSpace(ref.ConnectionID) == "" {
 		return nil, fmt.Errorf("invalid connection reference for Space: corrupt identity")
 	}
-	return s.GetConnection(ctx, ref.ConnectionID)
+	connection := new(connection4ovdb.Connection)
+	connectionRecord := record.NewRecordWithData(record.NewKeyWithID(connectionsCollection, ref.ConnectionID), connection)
+	if err := getter.Get(ctx, connectionRecord); err != nil {
+		if record.IsNotFound(err) {
+			return nil, connection4ovdb.ErrConnectionNotFound
+		}
+		return nil, err
+	}
+	if connection.ID != ref.ConnectionID || connection.ApplicationID != applicationID || !containsString(connection.SpaceIDs, spaceID) {
+		return nil, fmt.Errorf("invalid connection reference for Space: corrupt connection identity")
+	}
+	return cloneConnection(connection), nil
 }
 
 func (s *ConnectionStore) EnsureConnection(ctx context.Context, candidate *connection4ovdb.Connection) (connection *connection4ovdb.Connection, created bool, err error) {

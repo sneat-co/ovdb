@@ -19,6 +19,11 @@ func RegisterHttpRoutes(handle extension.HTTPHandleFunc) {
 	handle(http.MethodGet, "/v0/ovdb/device_auth/devices", httpGetAuthorizedDevices)
 	handle(http.MethodPost, "/v0/ovdb/device_auth/devices/revoke", httpPostRevokeAuthorizedDevice)
 
+	// Read-only, device-token authenticated catalogue of existing Space
+	// registrations. The public Cloudflare façade owns the /api paths.
+	handle(http.MethodGet, "/v0/ovdb/cloud/databases", httpGetCloudDatabases)
+	handle(http.MethodGet, "/v0/ovdb/cloud/database", httpGetCloudDatabase)
+
 	// OpenVaultDB Cloud selected-repository connection and data-free onboarding.
 	handle(http.MethodPost, "/v0/ovdb/github_connection/start", httpPostStartGitHubConnection)
 	handle(http.MethodPost, "/v0/ovdb/github_connection/restart", httpPostStartGitHubConnection)
