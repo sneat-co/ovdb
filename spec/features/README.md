@@ -10,7 +10,7 @@ Feature specifications for this project.
 
 | Feature | Status | Description |
 |---------|--------|-------------|
-| [Cloud database catalogue](cloud-database-catalogue/README.md) | Implementing | Read-only, membership-authorized metadata catalogue for existing OpenVaultDB registrations. |
+| [Cloud database catalogue](cloud-database-catalogue/README.md) | Stable | Read-only, membership-authorized metadata catalogue for existing OpenVaultDB registrations. |
 
 ## Open Questions
 

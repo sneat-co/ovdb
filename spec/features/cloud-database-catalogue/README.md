@@ -1,12 +1,12 @@
 ---
 format: https://specscore.md/feature-specification
-status: Implementing
+status: Stable
 ---
 
 # Feature: Cloud database catalogue
 
 > [SpecScore.**Studio**](https://specscore.studio): | [Explore](https://specscore.studio/app/github.com/sneat-co/ovdb/spec/features/cloud-database-catalogue?op=explore) | [Edit](https://specscore.studio/app/github.com/sneat-co/ovdb/spec/features/cloud-database-catalogue?op=edit) | [Ask question](https://specscore.studio/app/github.com/sneat-co/ovdb/spec/features/cloud-database-catalogue?op=ask) | [Request change](https://specscore.studio/app/github.com/sneat-co/ovdb/spec/features/cloud-database-catalogue?op=request-change) |
-**Status:** Implementing
+**Status:** Stable
 **Source Ideas:** —
 
 ## Summary
@@ -73,6 +73,16 @@ and current `sneat/spaces/` path are source facts, not a product-policy choice.
   values fail safely.
 - Transport tests cover device token authentication, scope refusal, persisted
   registration lookup, current membership removal, and HTTP error mapping.
+
+## Verification evidence
+
+- Seeded backend integration checks cover persisted registration lookup through
+  the list and detail GET paths, including current-Space membership removal.
+- Post-release live verification completed device login with `account:read` and
+  `databases:read` in the operating-system keyring. Both `ovdb cloud databases
+  list` and `ovdb cloud databases list --space personal` succeeded with empty
+  arrays. The live catalogue was empty, so this is not evidence of a seeded
+  production detail or membership-removal case.
 
 ## Open Questions
 
