@@ -1,1 +1,4 @@
 /backend/coverage.out
+specscore.local.yaml
+**/.*.lifecycle-transaction.lock
+.specscore-lifecycle.lock
