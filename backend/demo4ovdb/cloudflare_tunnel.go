@@ -197,19 +197,19 @@ func (p *CloudflareTunnelProvisioner) Reconcile(ctx context.Context, session Ses
 }
 
 type cloudflareListResultInfo struct {
-	TotalPages int `json:"total_pages"`
-	TotalCount int `json:"total_count"`
+	TotalPages *int `json:"total_pages"`
+	TotalCount *int `json:"total_count"`
 }
 
 func (i *cloudflareListResultInfo) requireComplete(results int) error {
-	if i == nil {
-		return errors.New("unproven list completeness: result_info is absent")
+	if i == nil || i.TotalPages == nil || i.TotalCount == nil {
+		return errors.New("unproven list completeness: pagination totals are absent")
 	}
-	if i.TotalPages == 0 && i.TotalCount == 0 && results == 0 {
+	if *i.TotalPages == 0 && *i.TotalCount == 0 && results == 0 {
 		return nil
 	}
-	if i.TotalPages != 1 || i.TotalCount != results {
-		return fmt.Errorf("unproven list completeness: pages=%d total=%d returned=%d", i.TotalPages, i.TotalCount, results)
+	if *i.TotalPages != 1 || *i.TotalCount != results {
+		return fmt.Errorf("unproven list completeness: pages=%d total=%d returned=%d", *i.TotalPages, *i.TotalCount, results)
 	}
 	return nil
 }

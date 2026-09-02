@@ -141,9 +141,10 @@ not additional founder rulings. Changes must be coordinated across consumers.
 4. Listus Firebase-token transport to exactly `https://cloud.openvaultdb.com`
    awaits the user's explicit security approval. No browser adapter is enabled
    until that decision and its relay review are recorded.
-5. Required-check branch protection is absent on the coordinated contract,
-   SDK, and seed repositories. Their open pull requests must not bypass that
-   missing protection.
+5. Required-check branch protection and effective rulesets are absent on the
+   coordinated contract, SDK, seed, and `sneat-firebase` repositories. Their
+   open pull requests must not bypass that missing protection. The seed also
+   needs a validation CI job before required checks can guard its release.
 6. A live Cloudflare tunnel probe returned HTTP 403 / Cloudflare code 10000;
    it created no resources. Scoped server credentials for Tunnel, DNS, and
    Worker Routes plus a live direct-origin denial proof remain required before
@@ -168,6 +169,26 @@ not additional founder rulings. Changes must be coordinated across consumers.
     Cloudflare cleanup while disabled was security-denied. Obtain the recorded
     operational approval before changing that behavior; enabled composition
     continues to use the host cron sweep.
+
+## Implementation checkpoint
+
+The feature remains Implementing: local validation and review branches are not
+a deployed end-to-end demo. In particular, Listus has no OVDB network adapter
+yet, and the real Cloudflare origin-routing guard has not been proved.
+
+| Component | Review checkpoint |
+| --- | --- |
+| Backend lifecycle and profile registration | [sneat-co/ovdb#15](https://github.com/sneat-co/ovdb/pull/15) |
+| Public SDK | [openvaultdb/openvaultdb-go#16](https://github.com/openvaultdb/openvaultdb-go/pull/16) |
+| CLI | [openvaultdb/ovdb#7](https://github.com/openvaultdb/ovdb/pull/7), draft; uses the public SDK candidate |
+| Disabled edge relay | [openvaultdb/cloud#7](https://github.com/openvaultdb/cloud/pull/7) |
+| Listus reader contract | [sneat-co/sneat-ext-contracts#25](https://github.com/sneat-co/sneat-ext-contracts/pull/25) |
+| Listus reader UI only | [sneat-co/listus#52](https://github.com/sneat-co/listus/pull/52), draft; token transport is not implemented |
+| Public demo seed | [openvaultdb/demo-sneat-space#1](https://github.com/openvaultdb/demo-sneat-space/pull/1) |
+| Firestore expiry index | [sneat-co/sneat-firebase#16](https://github.com/sneat-co/sneat-firebase/pull/16), draft; not deployed |
+
+The `sneat-go` host composition is paired with the backend candidate and stays
+disabled. Final consumer pins require provider release receipts before landing.
 
 ---
 *This document follows the https://specscore.md/feature-specification*

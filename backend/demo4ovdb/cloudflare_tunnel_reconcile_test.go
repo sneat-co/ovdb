@@ -23,6 +23,26 @@ func TestCloudflareReconcileRequiresCompleteExactLists(t *testing.T) {
 	}
 }
 
+func TestCloudflareReconcileRejectsMissingPaginationTotals(t *testing.T) {
+	for _, info := range []string{`null`, `{}`, `{"total_pages":0}`, `{"total_count":0}`, `{"total_pages":null,"total_count":0}`} {
+		t.Run(info, func(t *testing.T) {
+			calls := 0
+			client := &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+				calls++
+				body := `{"success":true,"result":[],"result_info":` + info + `}`
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+			})}
+			p, err := NewCloudflareTunnelProvisioner(CloudflareTunnelConfig{AccountID: "account", ZoneID: "zone", APIToken: "server-secret", WorkerScript: "demo-worker", OriginSuffix: "openvaultdb.com", HTTPClient: client})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = p.Reconcile(context.Background(), Session{ID: "session-0000000001"}); err == nil || !strings.Contains(err.Error(), "completeness") || calls != 1 {
+				t.Fatalf("reconcile error=%v calls=%d, want immediate incomplete-list refusal", err, calls)
+			}
+		})
+	}
+}
+
 func TestCloudflareReconcileRefusesDNSWithoutKnownTunnel(t *testing.T) {
 	client := &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
 		var body string
