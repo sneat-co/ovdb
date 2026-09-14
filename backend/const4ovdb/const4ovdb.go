@@ -58,4 +58,15 @@ const (
 	// EnvDeviceAuthPublicOrigin optionally overrides the browser verification
 	// origin. Production defaults to https://cloud.openvaultdb.com.
 	EnvDeviceAuthPublicOrigin = "OVDB_DEVICE_AUTH_PUBLIC_ORIGIN"
+
+	// EnvDemoEnabled is an explicit deployment kill switch. Demo control-plane
+	// admission remains unavailable unless it is exactly "true".
+	EnvDemoEnabled = "OVDB_DEMO_ENABLED"
+	// EnvDemoControlSecret authenticates backend PUT/DELETE requests to the
+	// Worker; it must never be accepted from a browser or CLI caller.
+	EnvDemoControlSecret = "OVDB_DEMO_CONTROL_SECRET"
+	// EnvDemoWorkerURL is the absolute HTTPS Worker control origin.
+	EnvDemoWorkerURL = "OVDB_DEMO_WORKER_URL"
+	// EnvDemoOriginHostSuffix constrains provisioned direct origins.
+	EnvDemoOriginHostSuffix = "OVDB_DEMO_ORIGIN_HOST_SUFFIX"
 )

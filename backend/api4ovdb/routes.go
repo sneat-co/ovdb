@@ -23,6 +23,14 @@ func RegisterHttpRoutes(handle extension.HTTPHandleFunc) {
 	// registrations. The public Cloudflare façade owns the /api paths.
 	handle(http.MethodGet, "/v0/ovdb/cloud/databases", httpGetCloudDatabases)
 	handle(http.MethodGet, "/v0/ovdb/cloud/database", httpGetCloudDatabase)
+	handle(http.MethodPost, "/v0/ovdb/demo/sessions", httpPostDemoSession)
+	// SDK/device-token metadata path. The Cloudflare public route is
+	// GET /api/demo/session and preserves this device-auth boundary.
+	handle(http.MethodGet, "/v0/ovdb/demo/session", httpGetDemoSession)
+	// Firebase browser identity has a separate relay coordinate and must not
+	// replace the SDK endpoint's device-token authentication.
+	handle(http.MethodGet, "/v0/ovdb/demo/session/browser", httpGetDemoSessionBrowser)
+	handle(http.MethodPost, "/v0/ovdb/demo/session/end", httpPostEndDemoSession)
 
 	// OpenVaultDB Cloud selected-repository connection and data-free onboarding.
 	handle(http.MethodPost, "/v0/ovdb/github_connection/start", httpPostStartGitHubConnection)

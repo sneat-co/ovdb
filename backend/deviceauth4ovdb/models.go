@@ -18,6 +18,9 @@ const (
 	// metadata in Spaces the token subject currently belongs to. It never
 	// grants access to database records or provider credentials.
 	ScopeDatabasesRead = "databases:read"
+	// ScopeDemoWrite permits creating and ending an expiring local Listus demo
+	// session. It grants no access to database records outside that session.
+	ScopeDemoWrite = "demo:write"
 
 	DeviceGrantType = "urn:ietf:params:oauth:grant-type:device_code"
 )
@@ -102,7 +105,7 @@ func RegisteredClient(id string) (Client, bool) {
 	}
 	return Client{
 		ID: id, DisplayName: "OpenVaultDB CLI",
-		AllowedScopes: []string{ScopeAccountRead, ScopeDatabasesRead},
+		AllowedScopes: []string{ScopeAccountRead, ScopeDatabasesRead, ScopeDemoWrite},
 		// Keep old account-only credentials least-privileged. Catalogue access
 		// requires an explicit re-login that requests databases:read.
 		DefaultScopes:  []string{ScopeAccountRead},
@@ -286,6 +289,12 @@ func scopeDetails(scopes []string) ([]ScopeDetail, error) {
 			details[i] = ScopeDetail{Name: scope, Description: "Read your OpenVaultDB Cloud account identity.", Risk: "low"}
 		case ScopeDatabasesRead:
 			details[i] = ScopeDetail{Name: scope, Description: "Read database registration metadata in your Spaces; no records or credentials.", Risk: "low"}
+		case ScopeDemoWrite:
+			details[i] = ScopeDetail{
+				Name:        scope,
+				Description: "Create or repoint a dedicated demo Space to one-hour local database access, and end those demo sessions; it does not grant read-only catalogue or database-record access.",
+				Risk:        "high",
+			}
 		default:
 			return nil, fmt.Errorf("%w: %s", ErrInvalidScope, scope)
 		}
