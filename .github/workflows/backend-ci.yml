@@ -3,9 +3,9 @@ name: Backend CI
 on:
   push:
     branches: [main]
-    paths: [backend/**, spec/**, specscore.yaml, .github/workflows/backend-ci.yml]
+    paths: [backend/**, spec/**, specscore.yaml, .github/workflows/backend-ci.yml, .github/workflows/go-github-major-migration.md, .github/workflows/go-github-major-migration.lock.yml]
   pull_request:
-    paths: [backend/**, spec/**, specscore.yaml, .github/workflows/backend-ci.yml]
+    paths: [backend/**, spec/**, specscore.yaml, .github/workflows/backend-ci.yml, .github/workflows/go-github-major-migration.md, .github/workflows/go-github-major-migration.lock.yml]
 
 concurrency:
   group: backend-ci-${{ github.ref }}
