@@ -31,7 +31,7 @@ tools:
   github:
     mode: gh-proxy
     toolsets: [default]
-    lockdown: true
+    min-integrity: approved
 network: defaults
 safe-outputs:
   create-pull-request:
