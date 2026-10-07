@@ -127,7 +127,7 @@ func httpPostWritableSandboxQuery(w http.ResponseWriter, r *http.Request) {
 }
 
 func authenticateWritableSandbox(w http.ResponseWriter, r *http.Request) (ctx context.Context, owner string, ok bool) {
-	verified, err := verifyRequestAndCreateUserContext(w, r, verify.NoContentAuthRequired)
+	verified, err := verifyRequestAndCreateUserContext(w, r, writableSandboxVerificationOptions(r.Method))
 	if err != nil {
 		return nil, "", false
 	}
@@ -145,6 +145,21 @@ func authenticateWritableSandbox(w http.ResponseWriter, r *http.Request) (ctx co
 		return nil, "", false
 	}
 	return verified, verified.User().GetUserID(), true
+}
+
+func writableSandboxVerificationOptions(method string) verify.RequestOptions {
+	switch method {
+	case http.MethodPost:
+		return verify.Request(
+			verify.AuthenticationRequired(true),
+			verify.MinimumContentLength(verify.MinJSONRequestSize),
+			verify.MaximumContentLength(int64(maxWritableSandboxRequestBytes)),
+		)
+	case http.MethodGet, http.MethodDelete:
+		return verify.NoContentAuthRequired
+	default:
+		return verify.NoContentAuthRequired
+	}
 }
 
 // hasAnonymousFirebaseProvider reads the verified Firebase auth.Token without
