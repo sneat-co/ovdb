@@ -20,7 +20,6 @@ type BranchProvider interface {
 	FindBranchByName(context.Context, string, string) (NeonBranch, bool, error)
 	BranchResources(context.Context, string, string) (NeonBranchResources, error)
 	GetBranch(context.Context, string, string) (NeonBranch, error)
-	CreateWriterRole(context.Context, string, string, string) error
 	DeleteBranch(context.Context, string, string) error
 }
 
@@ -153,23 +152,27 @@ func (s *BranchService) Create(ctx context.Context, ownerID, spaceID, requestID 
 		sandbox.BranchID, sandbox.EndpointID, sandbox.BranchLogicalBytes = resources.BranchID, resources.EndpointID, resources.LogicalSize
 	}
 	if resources.BranchID == "" || resources.EndpointID == "" {
-		return Sandbox{}, errors.New("Neon child branch has no read-write endpoint")
+		return Sandbox{}, errors.New("neon child branch has no read-write endpoint")
 	}
 	ready, err := s.waitReady(ctx, sandbox.BranchID)
 	if err != nil {
 		_ = s.store.MarkUncertain(ctx, ownerID, sandbox.ID, "branch is not ready")
 		return Sandbox{}, err
 	}
-	resources.LogicalSize = ready.LogicalSize
-	if err = s.store.PersistBranchResources(ctx, ownerID, sandbox.ID, s.projectID, resources.BranchID, resources.EndpointID, resources.LogicalSize); err != nil {
-		return Sandbox{}, err
+	if ready.LogicalSize > 0 {
+		resources.LogicalSize = ready.LogicalSize
+		if err = s.store.PersistBranchResources(ctx, ownerID, sandbox.ID, s.projectID, resources.BranchID, resources.EndpointID, resources.LogicalSize); err != nil {
+			return Sandbox{}, err
+		}
 	}
 	snapshot, err := s.bootstrap.PrepareWriter(ctx, resources, WriterRoleName, SampleDatabaseIDs)
 	if err != nil {
-		_ = s.store.MarkUncertain(ctx, ownerID, sandbox.ID, "branch writer setup is incomplete")
-		return Sandbox{}, errors.New("sandbox writer setup did not complete")
+		if cleanupErr := s.cleanupFailedCreate(ownerID, sandbox); cleanupErr != nil {
+			return Sandbox{}, errors.New("sandbox writer setup failed; private branch cleanup remains pending")
+		}
+		return Sandbox{}, errors.New("sandbox writer setup failed and the private branch was removed")
 	}
-	if snapshot.BranchLogical <= 0 || len(snapshot.Sizes) != len(SampleDatabaseIDs) {
+	if len(snapshot.Sizes) != len(SampleDatabaseIDs) {
 		_ = s.store.MarkUncertain(ctx, ownerID, sandbox.ID, "branch size baseline is incomplete")
 		return Sandbox{}, errors.New("sandbox branch size measurement is incomplete")
 	}
@@ -195,18 +198,32 @@ func (s *BranchService) Create(ctx context.Context, ownerID, spaceID, requestID 
 	return s.publicMetadata(sandbox), nil
 }
 
+func (s *BranchService) cleanupFailedCreate(ownerID string, sandbox Sandbox) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	current, err := s.store.BeginDelete(ctx, ownerID, sandbox.ID)
+	if err != nil {
+		return err
+	}
+	if err = s.deleteOwnedBranch(ctx, current); err != nil {
+		_ = s.store.RecordCleanupFailure(ctx, ownerID, current.ID, err)
+		return err
+	}
+	return s.store.CompleteDelete(ctx, ownerID, current.ID)
+}
+
 func (s *BranchService) waitReady(ctx context.Context, branchID string) (NeonBranch, error) {
 	deadline := s.now().Add(s.policy.ProvisionTimeout)
 	for {
 		branch, err := s.provider.GetBranch(ctx, s.projectID, branchID)
-		if err == nil && branch.State == "ready" && branch.LogicalSize > 0 {
+		if err == nil && branch.State == "ready" {
 			return branch, nil
 		}
 		if err != nil && ctx.Err() != nil {
 			return NeonBranch{}, ctx.Err()
 		}
 		if !s.now().Before(deadline) {
-			return NeonBranch{}, errors.New("Neon child branch did not become ready before timeout")
+			return NeonBranch{}, errors.New("neon child branch did not become ready before timeout")
 		}
 		select {
 		case <-ctx.Done():
@@ -224,18 +241,20 @@ func (s *BranchService) Get(ctx context.Context, ownerID string) (Sandbox, error
 	if sandbox.State != StateActive {
 		return Sandbox{}, ErrSandboxGone
 	}
-	if err = s.store.Touch(ctx, sandbox.ID, s.now().UTC()); err != nil {
+	sandbox, err = s.refreshBranchLogicalSize(ctx, ownerID, sandbox)
+	if err != nil {
 		return Sandbox{}, err
 	}
-	sandbox.LastActivityAt = s.now().UTC()
 	return s.publicMetadata(sandbox), nil
 }
 
 func (s *BranchService) Execute(ctx context.Context, ownerID, database, query string, args []any) (QueryResponse, error) {
+	queryCtx, cancel := context.WithTimeout(ctx, QueryTimeout)
+	defer cancel()
 	if !containsSampleDatabase(database) {
 		return QueryResponse{}, errors.New("database is not part of the sample clone")
 	}
-	sandbox, err := s.store.LoadOwner(ctx, ownerID)
+	sandbox, err := s.store.LoadOwner(queryCtx, ownerID)
 	if err != nil {
 		return QueryResponse{}, err
 	}
@@ -247,15 +266,43 @@ func (s *BranchService) Execute(ctx context.Context, ownerID, database, query st
 		return QueryResponse{}, err
 	}
 	now := s.now().UTC()
-	if err = s.store.BeginQuery(ctx, ownerID, sandbox.ID, lease, now, QueryTimeout+QueryLeaseOverhead); err != nil {
+	if err = s.store.BeginQuery(queryCtx, ownerID, sandbox.ID, lease, now, QueryTimeout+QueryLeaseOverhead); err != nil {
 		return QueryResponse{}, err
 	}
-	defer func() { _ = s.store.EndQuery(context.Background(), ownerID, sandbox.ID, lease) }()
-	if err = s.store.Touch(ctx, sandbox.ID, now); err != nil {
+	defer func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cleanupCancel()
+		_ = s.store.EndQuery(cleanupCtx, ownerID, sandbox.ID, lease)
+	}()
+	if err = s.store.Touch(queryCtx, sandbox.ID, now); err != nil {
 		return QueryResponse{}, err
 	}
 	sandbox.LastActivityAt = now
-	return s.query.Execute(ctx, sandbox, database, query, args)
+	result, err := s.query.Execute(queryCtx, sandbox, database, query, args)
+	if err != nil {
+		return QueryResponse{}, err
+	}
+	// A successful COMMIT is returned directly. GET refreshes the observational
+	// branch logical-size metric, so provider latency cannot delay or fail a
+	// committed write.
+	return result, nil
+}
+
+func (s *BranchService) refreshBranchLogicalSize(ctx context.Context, ownerID string, sandbox Sandbox) (Sandbox, error) {
+	branch, err := s.provider.GetBranch(ctx, s.projectID, sandbox.BranchID)
+	if err != nil {
+		return Sandbox{}, errors.New("refresh private Neon branch size")
+	}
+	if branch.ID != sandbox.BranchID || branch.ProjectID != s.projectID || branch.Name != sandbox.BranchName || branch.State != "ready" {
+		return Sandbox{}, errors.New("neon returned invalid private branch size metadata")
+	}
+	if branch.LogicalSize > 0 && branch.LogicalSize != sandbox.BranchLogicalBytes {
+		if err = s.store.PersistBranchResources(ctx, ownerID, sandbox.ID, s.projectID, sandbox.BranchID, sandbox.EndpointID, branch.LogicalSize); err != nil {
+			return Sandbox{}, err
+		}
+		sandbox.BranchLogicalBytes = branch.LogicalSize
+	}
+	return sandbox, nil
 }
 
 func (s *BranchService) Delete(ctx context.Context, ownerID string) error {
@@ -267,17 +314,51 @@ func (s *BranchService) Delete(ctx context.Context, ownerID string) error {
 	if err != nil {
 		return err
 	}
-	if sandbox.BranchID != "" {
-		if err = s.provider.DeleteBranch(ctx, s.projectID, sandbox.BranchID); err != nil {
-			_ = s.store.RecordCleanupFailure(ctx, ownerID, sandbox.ID, err)
-			return err
-		}
+	if err = s.deleteOwnedBranch(ctx, sandbox); err != nil {
+		_ = s.store.RecordCleanupFailure(ctx, ownerID, sandbox.ID, err)
+		return err
 	}
 	return s.store.CompleteDelete(ctx, ownerID, sandbox.ID)
 }
 
+func (s *BranchService) deleteOwnedBranch(ctx context.Context, sandbox Sandbox) error {
+	if sandbox.BranchID != "" {
+		branch, err := s.provider.GetBranch(ctx, s.projectID, sandbox.BranchID)
+		if err != nil {
+			if neonBranchIsAbsent(err) {
+				return nil
+			}
+			return errors.New("confirm private Neon branch by ID before deletion")
+		}
+		if branch.ID != sandbox.BranchID || branch.ProjectID != s.projectID || branch.Name != sandbox.BranchName {
+			return errors.New("refusing to delete a Neon branch that does not match its durable ID and name")
+		}
+		return s.provider.DeleteBranch(ctx, s.projectID, branch.ID)
+	}
+	branch, found, err := s.provider.FindBranchByName(ctx, s.projectID, sandbox.BranchName)
+	if err != nil {
+		return errors.New("reconcile private Neon branch before deletion")
+	}
+	if !found {
+		if sandbox.CreatedAt.IsZero() || s.now().UTC().Before(sandbox.CreatedAt.Add(UnknownBranchAbsenceGrace)) {
+			return errors.New("private Neon branch absence is not yet confirmed after the create grace period")
+		}
+		return nil
+	}
+	if branch.ProjectID != s.projectID || branch.Name != sandbox.BranchName || !validNeonID(branch.ID) || (sandbox.BranchID != "" && branch.ID != sandbox.BranchID) {
+		return errors.New("refusing to delete a Neon branch not owned by this sandbox")
+	}
+	return s.provider.DeleteBranch(ctx, s.projectID, branch.ID)
+}
+
+func neonBranchIsAbsent(err error) bool {
+	var apiErr *neonAPIError
+	return errors.As(err, &apiErr) && apiErr.Status == 404
+}
+
 func (s *BranchService) SweepExpired(ctx context.Context, limit int) error {
-	expired, err := s.store.Expired(ctx, s.now().UTC().Add(-s.policy.IdleTTL), limit)
+	now := s.now().UTC()
+	expired, err := s.store.Expired(ctx, now.Add(-s.policy.IdleTTL), now.Add(-SandboxInitializationCleanupTTL), limit)
 	if err != nil {
 		return err
 	}
@@ -286,28 +367,28 @@ func (s *BranchService) SweepExpired(ctx context.Context, limit int) error {
 		if beginErr != nil {
 			continue
 		}
-		branchID := current.BranchID
-		if branchID == "" {
-			branch, found, findErr := s.provider.FindBranchByName(ctx, s.projectID, current.BranchName)
-			if findErr != nil {
-				_ = s.store.RecordCleanupFailure(ctx, current.OwnerUserID, current.ID, findErr)
-				continue
-			}
-			if found {
-				branchID = branch.ID
-			}
-		}
-		if branchID != "" {
-			if err = s.provider.DeleteBranch(ctx, s.projectID, branchID); err != nil {
-				_ = s.store.RecordCleanupFailure(ctx, current.OwnerUserID, current.ID, err)
-				continue
-			}
+		if err = s.deleteOwnedBranch(ctx, current); err != nil {
+			_ = s.store.RecordCleanupFailure(ctx, current.OwnerUserID, current.ID, err)
+			continue
 		}
 		if err = s.store.CompleteDelete(ctx, current.OwnerUserID, current.ID); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func ShouldExpire(candidate Sandbox, idleCutoff, initializationCutoff time.Time) bool {
+	switch candidate.State {
+	case StateActive:
+		return !candidate.LastActivityAt.After(idleCutoff)
+	case StatePending, StateUncertain:
+		return !candidate.CreatedAt.After(initializationCutoff)
+	case StateDeleting:
+		return !candidate.CreatedAt.After(initializationCutoff) || !candidate.LastActivityAt.After(idleCutoff)
+	default:
+		return false
+	}
 }
 
 func (s *BranchService) publicMetadata(sandbox Sandbox) Sandbox {

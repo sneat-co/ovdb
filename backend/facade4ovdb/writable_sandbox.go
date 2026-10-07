@@ -15,11 +15,12 @@ import (
 // WritableSandboxConfig is populated only by the trusted host runtime. The
 // Neon API key and owner role never enter request or response DTOs.
 type WritableSandboxConfig struct {
-	Enabled            bool
-	NeonAPIKey         string
-	NeonProjectID      string
-	NeonSourceBranchID string
-	NeonAdminRole      string
+	Enabled               bool
+	NeonAPIKey            string
+	NeonProjectID         string
+	NeonSourceBranchID    string
+	NeonAdminRole         string
+	NeonWriterPasswordKey string
 }
 
 type WritableSandboxInfo struct {
@@ -48,8 +49,8 @@ func NewConfiguredWritableSandbox(ctx context.Context, c WritableSandboxConfig) 
 	if !c.Enabled {
 		return nil, errors.New("writable PostgreSQL demo sandboxes are disabled")
 	}
-	if c.NeonAdminRole == "" {
-		return nil, errors.New("Neon sandbox admin role is required")
+	if c.NeonAdminRole == "" || len(c.NeonWriterPasswordKey) < 32 {
+		return nil, errors.New("neon sandbox admin role and writer password key are required")
 	}
 	db, err := facade.GetSneatDB(ctx)
 	if err != nil {
@@ -63,7 +64,7 @@ func NewConfiguredWritableSandbox(ctx context.Context, c WritableSandboxConfig) 
 	if err != nil {
 		return nil, err
 	}
-	postgres := sandbox4ovdb.BranchPostgres{Provider: provider, AdminRole: c.NeonAdminRole}
+	postgres := sandbox4ovdb.BranchPostgres{Provider: provider, AdminRole: c.NeonAdminRole, WriterPasswordKey: []byte(c.NeonWriterPasswordKey)}
 	service, err := sandbox4ovdb.NewBranchService(sandbox4ovdb.BranchServiceConfig{
 		Store: store, Provider: provider, Bootstrap: postgres, Query: postgres,
 		SourceProjectID: c.NeonProjectID, SourceBranchID: c.NeonSourceBranchID, Policy: sandbox4ovdb.DefaultPolicy(),

@@ -111,8 +111,8 @@ func (s *SandboxStore) Reserve(ctx context.Context, candidate sandbox4ovdb.Sandb
 }
 
 func (s *SandboxStore) PersistBranchResources(ctx context.Context, ownerID, id, projectID, branchID, endpointID string, logicalBytes int64) error {
-	if projectID == "" || branchID == "" || endpointID == "" || logicalBytes <= 0 {
-		return errors.New("Neon child branch resources are incomplete")
+	if projectID == "" || branchID == "" || endpointID == "" || logicalBytes < 0 {
+		return errors.New("neon child branch resources are incomplete")
 	}
 	return s.update(ctx, ownerID, id, func(stored *sandboxRecord) error {
 		if stored.ProjectID != "" && stored.ProjectID != projectID || stored.BranchID != "" && stored.BranchID != branchID || stored.EndpointID != "" && stored.EndpointID != endpointID {
@@ -139,7 +139,7 @@ func (s *SandboxStore) ActivateBranch(ctx context.Context, ownerID, id string, s
 		if stored.State != string(sandbox4ovdb.StatePending) && stored.State != string(sandbox4ovdb.StateUncertain) {
 			return sandbox4ovdb.ErrSandboxBusy
 		}
-		if stored.ProjectID == "" || stored.BranchID == "" || stored.EndpointID == "" || stored.BranchLogicalBytes <= 0 {
+		if stored.ProjectID == "" || stored.BranchID == "" || stored.EndpointID == "" || stored.BranchLogicalBytes < 0 {
 			return errors.New("cannot activate an incomplete Neon child branch")
 		}
 		stored.State = string(sandbox4ovdb.StateActive)
@@ -309,14 +309,14 @@ func (s *SandboxStore) RecordCleanupFailure(ctx context.Context, ownerID, id str
 	})
 }
 
-func (s *SandboxStore) Expired(ctx context.Context, cutoff time.Time, limit int) ([]sandbox4ovdb.Sandbox, error) {
+func (s *SandboxStore) Expired(ctx context.Context, cutoff, initializationCutoff time.Time, limit int) ([]sandbox4ovdb.Sandbox, error) {
 	if limit < 1 {
 		return nil, errors.New("positive sandbox expiry limit is required")
 	}
-	// Include stuck pending/uncertain/deleting rows too: an interrupted Neon
-	// create or failed deletion must not leave a branch and owner reservation
-	// indefinitely. The lifecycle reconciles by its durable random branch name.
-	query := dal.From(dal.NewRootCollectionRef(sandboxCollection, "")).NewQuery().WhereField("lastActivityAt", dal.LessOrEqual, cutoff).Limit(limit).SelectIntoRecord(func() record.Record {
+	// Scan at most the hard global capacity. A recently created pending branch
+	// can hide an accepted Neon POST whose response was lost, so include rows by
+	// CreatedAt and apply state-specific idle windows in process.
+	query := dal.From(dal.NewRootCollectionRef(sandboxCollection, "")).NewQuery().WhereField("createdAt", dal.LessOrEqual, initializationCutoff).Limit(1000).SelectIntoRecord(func() record.Record {
 		return record.NewRecordWithIncompleteKey(sandboxCollection, reflect.String, new(sandboxRecord))
 	})
 	items, err := dal.ExecuteQueryAndReadAllToRecords(ctx, query, s.db)
@@ -329,7 +329,13 @@ func (s *SandboxStore) Expired(ctx context.Context, cutoff time.Time, limit int)
 		if !ok || stored == nil {
 			return nil, fmt.Errorf("invalid sandbox query record %T", item.Data())
 		}
-		result = append(result, *sandboxFromRecord(stored))
+		candidate := *sandboxFromRecord(stored)
+		if sandbox4ovdb.ShouldExpire(candidate, cutoff, initializationCutoff) {
+			result = append(result, candidate)
+			if len(result) >= limit {
+				break
+			}
+		}
 	}
 	return result, nil
 }

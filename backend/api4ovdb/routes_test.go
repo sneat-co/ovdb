@@ -45,6 +45,10 @@ func TestRegisterHttpRoutes(t *testing.T) {
 		// per-user credential routes
 		{http.MethodPost, "/v0/ovdb/set_user_credentials"},
 		{http.MethodPost, "/v0/ovdb/delete_user_credentials"},
+		{http.MethodPost, "/v0/ovdb/sandbox"},
+		{http.MethodGet, "/v0/ovdb/sandbox"},
+		{http.MethodDelete, "/v0/ovdb/sandbox"},
+		{http.MethodPost, "/v0/ovdb/sandbox/query"},
 	}
 	for _, e := range expected {
 		if !registered[e] {

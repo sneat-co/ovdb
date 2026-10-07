@@ -220,5 +220,5 @@ func writeSandboxServiceError(w http.ResponseWriter, err error) {
 }
 
 func writableSandboxConfigFromEnvironment() facade4ovdb.WritableSandboxConfig {
-	return facade4ovdb.WritableSandboxConfig{Enabled: strings.EqualFold(os.Getenv("OVDB_SANDBOX_ENABLED"), "true"), NeonAPIKey: os.Getenv("OVDB_SANDBOX_NEON_API_KEY"), NeonProjectID: os.Getenv("OVDB_SANDBOX_NEON_PROJECT_ID"), NeonSourceBranchID: os.Getenv("OVDB_SANDBOX_NEON_SOURCE_BRANCH_ID"), NeonAdminRole: os.Getenv("OVDB_SANDBOX_NEON_ADMIN_ROLE")}
+	return facade4ovdb.WritableSandboxConfig{Enabled: strings.EqualFold(os.Getenv("OVDB_SANDBOX_ENABLED"), "true"), NeonAPIKey: os.Getenv("OVDB_SANDBOX_NEON_API_KEY"), NeonProjectID: os.Getenv("OVDB_SANDBOX_NEON_PROJECT_ID"), NeonSourceBranchID: os.Getenv("OVDB_SANDBOX_NEON_SOURCE_BRANCH_ID"), NeonAdminRole: os.Getenv("OVDB_SANDBOX_NEON_ADMIN_ROLE"), NeonWriterPasswordKey: os.Getenv("OVDB_SANDBOX_NEON_WRITER_PASSWORD_KEY")}
 }

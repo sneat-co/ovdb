@@ -18,10 +18,12 @@ var (
 type State string
 
 const (
-	StatePending   State = "pending"
-	StateActive    State = "active"
-	StateDeleting  State = "deleting"
-	StateUncertain State = "uncertain"
+	StatePending                    State = "pending"
+	StateActive                     State = "active"
+	StateDeleting                   State = "deleting"
+	StateUncertain                  State = "uncertain"
+	SandboxInitializationCleanupTTL       = 15 * time.Minute
+	UnknownBranchAbsenceGrace             = DefaultProvisionTimeout + SandboxInitializationCleanupTTL
 )
 
 type Sandbox struct {
@@ -46,7 +48,7 @@ type Store interface {
 	BeginDelete(context.Context, string, string) (Sandbox, error)
 	CompleteDelete(context.Context, string, string) error
 	RecordCleanupFailure(context.Context, string, string, error) error
-	Expired(context.Context, time.Time, int) ([]Sandbox, error)
+	Expired(context.Context, time.Time, time.Time, int) ([]Sandbox, error)
 }
 
 type IDGenerator interface{ NewID() (string, error) }
