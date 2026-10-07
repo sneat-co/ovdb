@@ -32,6 +32,13 @@ func RegisterHttpRoutes(handle extension.HTTPHandleFunc) {
 	handle(http.MethodGet, "/v0/ovdb/demo/session/browser", httpGetDemoSessionBrowser)
 	handle(http.MethodPost, "/v0/ovdb/demo/session/end", httpPostEndDemoSession)
 
+	// Registered-user writable copy-on-write branches of the six public demo
+	// PostgreSQL databases. All SQL stays behind the verified backend identity.
+	handle(http.MethodPost, "/v0/ovdb/sandbox", httpPostWritableSandbox)
+	handle(http.MethodGet, "/v0/ovdb/sandbox", httpGetWritableSandbox)
+	handle(http.MethodDelete, "/v0/ovdb/sandbox", httpDeleteWritableSandbox)
+	handle(http.MethodPost, "/v0/ovdb/sandbox/query", httpPostWritableSandboxQuery)
+
 	// OpenVaultDB Cloud selected-repository connection and data-free onboarding.
 	handle(http.MethodPost, "/v0/ovdb/github_connection/start", httpPostStartGitHubConnection)
 	handle(http.MethodPost, "/v0/ovdb/github_connection/restart", httpPostStartGitHubConnection)

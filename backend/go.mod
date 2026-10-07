@@ -12,6 +12,7 @@ require (
 	github.com/google/go-github/v88 v88.0.0
 	github.com/ingitdb/dalgo2ingitdb4github v0.2.8
 	github.com/ingitdb/ingitdb-go/ingitdb v0.6.0
+	github.com/jackc/pgx/v5 v5.11.0
 	github.com/openvaultdb/openvaultdb-go v0.2.0
 	github.com/sneat-co/sneat-core-modules v0.65.16
 	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.3
@@ -46,6 +47,8 @@ require (
 	github.com/gosimple/slug v1.15.0 // indirect
 	github.com/gosimple/unidecode v1.0.1 // indirect
 	github.com/ingr-io/ingr-go v0.0.2 // indirect
+	github.com/jackc/pgpassfile v1.0.0 // indirect
+	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
 	github.com/mschoch/smat v0.2.0 // indirect
 	github.com/pelletier/go-toml/v2 v2.4.3 // indirect
 	github.com/strongo/analytics v0.2.5 // indirect
