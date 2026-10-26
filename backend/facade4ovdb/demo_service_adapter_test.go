@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/adapters/dalgo2memory"
+	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/ovdb/backend/dal4ovdb"
 	"github.com/sneat-co/ovdb/backend/demo4ovdb"
 )
@@ -51,7 +53,15 @@ func (adapterEdge) Put(context.Context, string, demo4ovdb.EdgeSession) error { r
 func (adapterEdge) Delete(context.Context, string) error                     { return nil }
 
 func TestDemoServiceAdapterUsesLifecycleForCreateGetAndEnd(t *testing.T) {
-	store, err := dal4ovdb.NewDemoSessionStore(dalgo2memory.New(dalgo2memory.FirestoreProfile()))
+	db := dalgo2memory.New(dalgo2memory.FirestoreProfile())
+	if err := db.RunReadwriteTransaction(t.Context(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		capacity := map[string]int{"initializationVersion": 1, "reservations": 0}
+		key := record.NewKeyWithParentAndID(record.NewKeyWithID("ext", "ovdb"), "demoSessionCapacity", "active")
+		return tx.Set(ctx, record.NewRecordWithData(key, &capacity))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	store, err := dal4ovdb.NewDemoSessionStore(db)
 	if err != nil {
 		t.Fatal(err)
 	}
