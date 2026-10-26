@@ -14,9 +14,9 @@ import (
 )
 
 const (
-	deviceAuthorizationsCollection = "ovdbDeviceAuthorizations"
-	deviceUserCodesCollection      = "ovdbDeviceUserCodes"
-	deviceAccessTokensCollection   = "ovdbAccessTokens"
+	deviceAuthorizationsCollection = "deviceAuthorizations"
+	deviceUserCodesCollection      = "deviceUserCodes"
+	deviceAccessTokensCollection   = "accessTokens"
 )
 
 type DeviceAuthStore struct{ db dal.DB }
@@ -242,16 +242,12 @@ func (s *DeviceAuthStore) ListAccessTokens(ctx context.Context, userID string, l
 }
 
 func (s *DeviceAuthStore) queryAccessTokens(ctx context.Context, field string, value any, limit int) ([]deviceauth4ovdb.StoredAccessToken, error) {
-	collection := dal.NewRootCollectionRef(deviceAccessTokensCollection, "")
+	collection := dal.NewCollectionRef(deviceAccessTokensCollection, "", globalRootKey())
 	query := dal.From(collection).NewQuery().
 		WhereField(field, dal.Equal, value).
 		Limit(limit).
 		SelectIntoRecord(func() record.Record {
-			return record.NewRecordWithIncompleteKey(
-				deviceAccessTokensCollection,
-				reflect.String,
-				new(deviceauth4ovdb.AccessToken),
-			)
+			return record.NewRecordWithData(record.NewIncompleteKey(deviceAccessTokensCollection, reflect.String, globalRootKey()), new(deviceauth4ovdb.AccessToken))
 		})
 	records, err := dal.ExecuteQueryAndReadAllToRecords(ctx, query, s.db)
 	if err != nil {
@@ -348,15 +344,15 @@ func (s *DeviceAuthStore) TouchAccessToken(ctx context.Context, accessTokenID st
 }
 
 func authorizationKey(id string) *record.Key {
-	return record.NewKeyWithID(deviceAuthorizationsCollection, id)
+	return globalKey(deviceAuthorizationsCollection, id)
 }
 
 func userCodeKey(id string) *record.Key {
-	return record.NewKeyWithID(deviceUserCodesCollection, id)
+	return globalKey(deviceUserCodesCollection, id)
 }
 
 func accessTokenKey(id string) *record.Key {
-	return record.NewKeyWithID(deviceAccessTokensCollection, id)
+	return globalKey(deviceAccessTokensCollection, id)
 }
 
 func recordExists(ctx context.Context, tx dal.ReadwriteTransaction, key *record.Key, data any) (bool, error) {

@@ -149,8 +149,12 @@ not additional founder rulings. Changes must be coordinated across consumers.
    it created no resources. Scoped server credentials for Tunnel, DNS, and
    Worker Routes plus a live direct-origin denial proof remain required before
    enabling the lifecycle.
-7. The expiry sweep requires a Firestore composite index on
-   `ovdbDemoSessions(state ASC, expiresAt ASC)`. The default-database index is
+7. New global resource capacity namespaces fail closed until an operator has
+   reconciled the complete external resource inventory and explicitly initialized
+   the corresponding capacity record. Missing counters are not proof of zero
+   Cloudflare or Neon resources; source cutover does not perform this bootstrap.
+   The expiry sweep requires a Firestore composite index on
+   `ext/ovdb/demoSessions(state ASC, expiresAt ASC)`. The default-database index is
    proposed in [sneat-co/sneat-firebase#16](https://github.com/sneat-co/sneat-firebase/pull/16);
    verify its merged deployment before enabling scheduled cleanup.
 8. A Cloudflare create can succeed before its response or resource ID reaches

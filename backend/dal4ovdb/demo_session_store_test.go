@@ -92,7 +92,7 @@ func (tx *readBeforeWriteTx) Set(_ context.Context, r record.Record) error {
 
 func TestDemoSessionStoreReadsFirestoreStateBeforeReservationWrites(t *testing.T) {
 	db := &readBeforeWriteDB{values: map[string]any{}}
-	store, err := NewDemoSessionStore(db)
+	store, err := newInitializedDemoSessionStore(t, db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestDemoSessionStoreReadsFirestoreStateBeforeReservationWrites(t *testing.T
 
 func TestDemoSessionStoreNeverReadsAfterFirestoreWriteAcrossLifecycle(t *testing.T) {
 	db := &readBeforeWriteDB{values: map[string]any{}}
-	store, err := NewDemoSessionStore(db)
+	store, err := newInitializedDemoSessionStore(t, db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +155,7 @@ func TestDemoSessionStoreNeverReadsAfterFirestoreWriteAcrossLifecycle(t *testing
 
 func TestExpiredQuerySkipsMoreThanOneHundredCleanedSessionsBeforeLimit(t *testing.T) {
 	db := dalgo2memory.New(dalgo2memory.FirestoreProfile())
-	store, err := NewDemoSessionStore(db)
+	store, err := newInitializedDemoSessionStore(t, db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,14 +164,14 @@ func TestExpiredQuerySkipsMoreThanOneHundredCleanedSessionsBeforeLimit(t *testin
 	for i := 0; i < 101; i++ {
 		stored := &demoSessionRecord{ID: fmt.Sprintf("cleaned-%03d", i), OwnerUserID: "user", SpaceID: "space", RequestID: "request", OriginTokenHash: "hash", ExpiresAt: now.Add(-time.Minute), State: string(demo4ovdb.SessionCleaned)}
 		if err = db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-			return tx.Set(ctx, record.NewRecordWithData(record.NewKeyWithID(demoSessionsCollection, stored.ID), stored))
+			return tx.Set(ctx, record.NewRecordWithData(globalKey(demoSessionsCollection, stored.ID), stored))
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	expired := &demoSessionRecord{ID: "expired-live", OwnerUserID: "user", SpaceID: "space", RequestID: "request", OriginTokenHash: "hash", ExpiresAt: now.Add(-time.Minute), State: string(demo4ovdb.SessionActive)}
 	if err = db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		return tx.Set(ctx, record.NewRecordWithData(record.NewKeyWithID(demoSessionsCollection, expired.ID), expired))
+		return tx.Set(ctx, record.NewRecordWithData(globalKey(demoSessionsCollection, expired.ID), expired))
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func TestExpiredQuerySkipsMoreThanOneHundredCleanedSessionsBeforeLimit(t *testin
 
 func TestDemoSessionStoreRecoversUncertainReservationOnlyAfterDurableReconcile(t *testing.T) {
 	db := dalgo2memory.New(dalgo2memory.FirestoreProfile())
-	store, err := NewDemoSessionStore(db)
+	store, err := newInitializedDemoSessionStore(t, db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +227,7 @@ func TestDemoSessionStoreRecoversUncertainReservationOnlyAfterDurableReconcile(t
 
 func TestDemoSessionStoreAdmissionReplayExpiryAndCapacityBranches(t *testing.T) {
 	db := dalgo2memory.New(dalgo2memory.FirestoreProfile())
-	store, err := NewDemoSessionStore(db)
+	store, err := newInitializedDemoSessionStore(t, db)
 	if err != nil {
 		t.Fatal(err)
 	}
