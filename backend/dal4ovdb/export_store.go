@@ -8,7 +8,7 @@ import (
 	"github.com/sneat-co/ovdb/backend/export4ovdb"
 )
 
-const exportsCollection = "ovdbSpaceExports"
+const exportsCollection = "spaceExports"
 
 type ExportStore struct{ db dal.DB }
 
@@ -20,7 +20,7 @@ func NewExportStore(db dal.DB) (*ExportStore, error) {
 }
 func (s *ExportStore) GetExport(ctx context.Context, id string) (*export4ovdb.Receipt, error) {
 	v := new(export4ovdb.Receipt)
-	err := s.db.Get(ctx, record.NewRecordWithData(record.NewKeyWithID(exportsCollection, id), v))
+	err := s.db.Get(ctx, record.NewRecordWithData(globalKey(exportsCollection, id), v))
 	if record.IsNotFound(err) {
 		return nil, export4ovdb.ErrExportNotFound
 	}
@@ -37,7 +37,7 @@ func (s *ExportStore) CreateExport(ctx context.Context, v *export4ovdb.Receipt) 
 		return fmt.Errorf("export is required")
 	}
 	return s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		k := record.NewKeyWithID(exportsCollection, v.ID)
+		k := globalKey(exportsCollection, v.ID)
 		existing := new(export4ovdb.Receipt)
 		if err := tx.Get(ctx, record.NewRecordWithData(k, existing)); err == nil {
 			return export4ovdb.ErrExportConflict
@@ -51,7 +51,7 @@ func (s *ExportStore) UpdateExport(ctx context.Context, id string, fn func(*expo
 	var out *export4ovdb.Receipt
 	err := s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		v := new(export4ovdb.Receipt)
-		k := record.NewKeyWithID(exportsCollection, id)
+		k := globalKey(exportsCollection, id)
 		r := record.NewRecordWithData(k, v)
 		if err := tx.Get(ctx, r); err != nil {
 			if record.IsNotFound(err) {

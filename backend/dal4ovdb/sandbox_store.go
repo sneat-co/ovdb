@@ -13,9 +13,9 @@ import (
 )
 
 const (
-	sandboxCollection         = "ovdbWritableSandboxes"
-	sandboxOwnersCollection   = "ovdbWritableSandboxOwners"
-	sandboxCapacityCollection = "ovdbWritableSandboxCapacity"
+	sandboxCollection         = "writableSandboxes"
+	sandboxOwnersCollection   = "writableSandboxOwners"
+	sandboxCapacityCollection = "writableSandboxCapacity"
 	sandboxCapacityID         = "active"
 )
 
@@ -50,7 +50,8 @@ type sandboxOwnerRecord struct {
 }
 
 type sandboxCapacityRecord struct {
-	Reservations int `json:"reservations" firestore:"reservations"`
+	InitializationVersion int `json:"initializationVersion" firestore:"initializationVersion"`
+	Reservations          int `json:"reservations" firestore:"reservations"`
 }
 
 type SandboxStore struct{ db dal.DB }
@@ -70,11 +71,17 @@ func (s *SandboxStore) Reserve(ctx context.Context, candidate sandbox4ovdb.Sandb
 	var replay bool
 	err := s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		capacity := new(sandboxCapacityRecord)
-		capacityRecord := record.NewRecordWithData(record.NewKeyWithID(sandboxCapacityCollection, sandboxCapacityID), capacity)
+		capacityRecord := record.NewRecordWithData(globalKey(sandboxCapacityCollection, sandboxCapacityID), capacity)
 		owner := new(sandboxOwnerRecord)
-		ownerRecord := record.NewRecordWithData(record.NewKeyWithID(sandboxOwnersCollection, candidate.OwnerUserID), owner)
-		if err := tx.Get(ctx, capacityRecord); err != nil && !record.IsNotFound(err) {
+		ownerRecord := record.NewRecordWithData(globalKey(sandboxOwnersCollection, candidate.OwnerUserID), owner)
+		if err := tx.Get(ctx, capacityRecord); err != nil {
+			if record.IsNotFound(err) {
+				return ErrCapacityUninitialized
+			}
 			return err
+		}
+		if capacity.InitializationVersion != 1 || capacity.Reservations < 0 {
+			return ErrCapacityUninitialized
 		}
 		if err := tx.Get(ctx, ownerRecord); err != nil && !record.IsNotFound(err) {
 			return err
@@ -157,7 +164,7 @@ func (s *SandboxStore) LoadOwner(ctx context.Context, ownerID string) (sandbox4o
 	var result sandbox4ovdb.Sandbox
 	err := s.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
 		owner := new(sandboxOwnerRecord)
-		if err := tx.Get(ctx, record.NewRecordWithData(record.NewKeyWithID(sandboxOwnersCollection, ownerID), owner)); err != nil {
+		if err := tx.Get(ctx, record.NewRecordWithData(globalKey(sandboxOwnersCollection, ownerID), owner)); err != nil {
 			return err
 		}
 		stored, err := getSandbox(ctx, tx, owner.SandboxID)
@@ -198,7 +205,7 @@ func (s *SandboxStore) BeginQuery(ctx context.Context, ownerID, id, leaseID stri
 			return err
 		}
 		owner := new(sandboxOwnerRecord)
-		ownerRef := record.NewRecordWithData(record.NewKeyWithID(sandboxOwnersCollection, ownerID), owner)
+		ownerRef := record.NewRecordWithData(globalKey(sandboxOwnersCollection, ownerID), owner)
 		if err = tx.Get(ctx, ownerRef); err != nil {
 			return err
 		}
@@ -216,7 +223,7 @@ func (s *SandboxStore) BeginQuery(ctx context.Context, ownerID, id, leaseID stri
 func (s *SandboxStore) EndQuery(ctx context.Context, ownerID, id, leaseID string) error {
 	return s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		owner := new(sandboxOwnerRecord)
-		ownerRef := record.NewRecordWithData(record.NewKeyWithID(sandboxOwnersCollection, ownerID), owner)
+		ownerRef := record.NewRecordWithData(globalKey(sandboxOwnersCollection, ownerID), owner)
 		stored, err := getSandbox(ctx, tx, id)
 		if err != nil {
 			return err
@@ -240,7 +247,7 @@ func (s *SandboxStore) BeginDelete(ctx context.Context, ownerID, id string) (san
 			return err
 		}
 		owner := new(sandboxOwnerRecord)
-		if err = tx.Get(ctx, record.NewRecordWithData(record.NewKeyWithID(sandboxOwnersCollection, ownerID), owner)); err != nil {
+		if err = tx.Get(ctx, record.NewRecordWithData(globalKey(sandboxOwnersCollection, ownerID), owner)); err != nil {
 			return err
 		}
 		if stored.OwnerUserID != ownerID || owner.SandboxID != id {
@@ -255,7 +262,7 @@ func (s *SandboxStore) BeginDelete(ctx context.Context, ownerID, id string) (san
 		}
 		stored.State = string(sandbox4ovdb.StateDeleting)
 		result = *sandboxFromRecord(stored)
-		return tx.Set(ctx, record.NewRecordWithData(record.NewKeyWithID(sandboxCollection, id), stored))
+		return tx.Set(ctx, record.NewRecordWithData(globalKey(sandboxCollection, id), stored))
 	})
 	return result, err
 }
@@ -267,7 +274,7 @@ func (s *SandboxStore) CompleteDelete(ctx context.Context, ownerID, id string) e
 			return err
 		}
 		owner := new(sandboxOwnerRecord)
-		ownerRef := record.NewRecordWithData(record.NewKeyWithID(sandboxOwnersCollection, ownerID), owner)
+		ownerRef := record.NewRecordWithData(globalKey(sandboxOwnersCollection, ownerID), owner)
 		if err = tx.Get(ctx, ownerRef); err != nil && !record.IsNotFound(err) {
 			return err
 		}
@@ -275,18 +282,18 @@ func (s *SandboxStore) CompleteDelete(ctx context.Context, ownerID, id string) e
 			return sandbox4ovdb.ErrSandboxBusy
 		}
 		capacity := new(sandboxCapacityRecord)
-		capacityRef := record.NewRecordWithData(record.NewKeyWithID(sandboxCapacityCollection, sandboxCapacityID), capacity)
+		capacityRef := record.NewRecordWithData(globalKey(sandboxCapacityCollection, sandboxCapacityID), capacity)
 		if err = tx.Get(ctx, capacityRef); err != nil && !record.IsNotFound(err) {
 			return err
 		}
 		if record.IsNotFound(err) && stored == nil {
 			return nil
 		}
-		if err = tx.Delete(ctx, record.NewKeyWithID(sandboxCollection, id)); err != nil {
+		if err = tx.Delete(ctx, globalKey(sandboxCollection, id)); err != nil {
 			return err
 		}
 		if owner.SandboxID == id {
-			if err = tx.Delete(ctx, record.NewKeyWithID(sandboxOwnersCollection, ownerID)); err != nil {
+			if err = tx.Delete(ctx, globalKey(sandboxOwnersCollection, ownerID)); err != nil {
 				return err
 			}
 			if capacity.Reservations > 0 {
@@ -316,8 +323,8 @@ func (s *SandboxStore) Expired(ctx context.Context, cutoff, initializationCutoff
 	// Scan at most the hard global capacity. A recently created pending branch
 	// can hide an accepted Neon POST whose response was lost, so include rows by
 	// CreatedAt and apply state-specific idle windows in process.
-	query := dal.From(dal.NewRootCollectionRef(sandboxCollection, "")).NewQuery().WhereField("createdAt", dal.LessOrEqual, initializationCutoff).Limit(1000).SelectIntoRecord(func() record.Record {
-		return record.NewRecordWithIncompleteKey(sandboxCollection, reflect.String, new(sandboxRecord))
+	query := dal.From(dal.NewCollectionRef(sandboxCollection, "", globalRootKey())).NewQuery().WhereField("createdAt", dal.LessOrEqual, initializationCutoff).Limit(1000).SelectIntoRecord(func() record.Record {
+		return record.NewRecordWithData(record.NewIncompleteKey(sandboxCollection, reflect.String, globalRootKey()), new(sandboxRecord))
 	})
 	items, err := dal.ExecuteQueryAndReadAllToRecords(ctx, query, s.db)
 	if err != nil {
@@ -347,7 +354,7 @@ func (s *SandboxStore) update(ctx context.Context, ownerID, id string, modify fu
 			return err
 		}
 		owner := new(sandboxOwnerRecord)
-		if err = tx.Get(ctx, record.NewRecordWithData(record.NewKeyWithID(sandboxOwnersCollection, ownerID), owner)); err != nil {
+		if err = tx.Get(ctx, record.NewRecordWithData(globalKey(sandboxOwnersCollection, ownerID), owner)); err != nil {
 			return err
 		}
 		if stored.OwnerUserID != ownerID || owner.SandboxID != id {
@@ -356,7 +363,7 @@ func (s *SandboxStore) update(ctx context.Context, ownerID, id string, modify fu
 		if err = modify(stored); err != nil {
 			return err
 		}
-		return tx.Set(ctx, record.NewRecordWithData(record.NewKeyWithID(sandboxCollection, id), stored))
+		return tx.Set(ctx, record.NewRecordWithData(globalKey(sandboxCollection, id), stored))
 	})
 }
 
@@ -369,7 +376,7 @@ func (s *SandboxStore) updateByID(ctx context.Context, id string, modify func(*s
 		if err = modify(stored); err != nil {
 			return err
 		}
-		return tx.Set(ctx, record.NewRecordWithData(record.NewKeyWithID(sandboxCollection, id), stored))
+		return tx.Set(ctx, record.NewRecordWithData(globalKey(sandboxCollection, id), stored))
 	})
 }
 
@@ -378,7 +385,7 @@ func getSandbox(ctx context.Context, getter dal.ReadSession, id string) (*sandbo
 		return nil, sandbox4ovdb.ErrSandboxGone
 	}
 	stored := new(sandboxRecord)
-	if err := getter.Get(ctx, record.NewRecordWithData(record.NewKeyWithID(sandboxCollection, id), stored)); err != nil {
+	if err := getter.Get(ctx, record.NewRecordWithData(globalKey(sandboxCollection, id), stored)); err != nil {
 		return nil, err
 	}
 	return stored, nil
@@ -386,7 +393,7 @@ func getSandbox(ctx context.Context, getter dal.ReadSession, id string) (*sandbo
 
 func putSandbox(ctx context.Context, tx dal.ReadwriteTransaction, sandbox sandbox4ovdb.Sandbox) error {
 	stored := sandboxRecord{ID: sandbox.ID, OwnerUserID: sandbox.OwnerUserID, SpaceID: sandbox.SpaceID, DatasetID: sandbox.DatasetID, RequestID: sandbox.RequestID, BranchName: sandbox.BranchName, ProjectID: sandbox.ProjectID, BranchID: sandbox.BranchID, EndpointID: sandbox.EndpointID, SampleDatabaseBytes: sandbox.SampleDatabaseBytes, BranchLogicalBytes: sandbox.BranchLogicalBytes, SampleGrowthLimitBytes: sandbox.SampleGrowthLimitBytes, DatabaseSizes: sandbox.DatabaseSizes, State: string(sandbox.State), CreatedAt: sandbox.CreatedAt, LastActivityAt: sandbox.LastActivityAt, CleanupError: sandbox.CleanupError}
-	return tx.Set(ctx, record.NewRecordWithData(record.NewKeyWithID(sandboxCollection, sandbox.ID), &stored))
+	return tx.Set(ctx, record.NewRecordWithData(globalKey(sandboxCollection, sandbox.ID), &stored))
 }
 
 func sandboxFromRecord(stored *sandboxRecord) *sandbox4ovdb.Sandbox {
