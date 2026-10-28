@@ -3,9 +3,9 @@ name: Backend CI
 on:
   push:
     branches: [main]
-    paths: [backend/**, spec/**, specscore.yaml, .github/workflows/backend-ci.yml, .github/workflows/go-github-major-migration.md, .github/workflows/go-github-major-migration.lock.yml]
+    paths: [.ci/**, backend/**, spec/**, specscore.yaml, .github/workflows/backend-ci.yml, .github/workflows/go-github-major-migration.md, .github/workflows/go-github-major-migration.lock.yml]
   pull_request:
-    paths: [backend/**, spec/**, specscore.yaml, .github/workflows/backend-ci.yml, .github/workflows/go-github-major-migration.md, .github/workflows/go-github-major-migration.lock.yml]
+    paths: [.ci/**, backend/**, spec/**, specscore.yaml, .github/workflows/backend-ci.yml, .github/workflows/go-github-major-migration.md, .github/workflows/go-github-major-migration.lock.yml]
 
 concurrency:
   group: backend-ci-${{ github.ref }}
@@ -59,6 +59,10 @@ jobs:
     secrets:
       GH_TOKEN: ${{ secrets.SNEAT_CI_READWRITE_TOKEN }}
     with:
+      build_command: |
+        set -euo pipefail
+        GOWORK=off go run github.com/sneat-co/cicd/cmd/check-go-native-firestore-sites@40765b99ee6f9b1d2fefe8cee3e1a7a09934d67e --root "$(git rev-parse --show-toplevel)" --repository "$GITHUB_REPOSITORY" --manifest .ci/native-firestore-sites.json
+        go build ./...
       working_directory: backend
       disable-version-bumping: true
       GOPRIVATE: github.com/sneat-co
