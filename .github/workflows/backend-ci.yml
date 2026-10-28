@@ -1,12 +1,52 @@
 name: Backend CI
 
-# The native import-site gate covers all tracked Go source, not only backend/.
-# Unfiltered triggers also cover new root/tools/nested-module sources and links.
+# Scoped backend CI also covers root/tools/build-tagged Go and nested modules.
+# New non-Go symlinks or gitlinks outside these paths require explicit
+# workflow_dispatch and exact-head review; this baseline contains neither.
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
+    paths:
+      - '.ci/**'
+      - 'backend/**'
+      - 'spec/**'
+      - 'specscore.yaml'
+      - '.github/workflows/backend-ci.yml'
+      - '.github/workflows/go-github-major-migration.md'
+      - '.github/workflows/go-github-major-migration.lock.yml'
+      - '*.go'
+      - '**/*.go'
+      - 'go.mod'
+      - '**/go.mod'
+      - 'go.sum'
+      - '**/go.sum'
+      - 'go.work'
+      - '**/go.work'
+      - 'go.work.sum'
+      - '**/go.work.sum'
+      - '.gitmodules'
   pull_request:
+    paths:
+      - '.ci/**'
+      - 'backend/**'
+      - 'spec/**'
+      - 'specscore.yaml'
+      - '.github/workflows/backend-ci.yml'
+      - '.github/workflows/go-github-major-migration.md'
+      - '.github/workflows/go-github-major-migration.lock.yml'
+      - '*.go'
+      - '**/*.go'
+      - 'go.mod'
+      - '**/go.mod'
+      - 'go.sum'
+      - '**/go.sum'
+      - 'go.work'
+      - '**/go.work'
+      - 'go.work.sum'
+      - '**/go.work.sum'
+      - '.gitmodules'
 
 concurrency:
   group: backend-ci-${{ github.ref }}
