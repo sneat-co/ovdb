@@ -1,11 +1,12 @@
 name: Backend CI
 
+# The native import-site gate covers all tracked Go source, not only backend/.
+# Unfiltered triggers also cover new root/tools/nested-module sources and links.
+
 on:
   push:
     branches: [main]
-    paths: [.ci/**, backend/**, spec/**, specscore.yaml, .github/workflows/backend-ci.yml, .github/workflows/go-github-major-migration.md, .github/workflows/go-github-major-migration.lock.yml]
   pull_request:
-    paths: [.ci/**, backend/**, spec/**, specscore.yaml, .github/workflows/backend-ci.yml, .github/workflows/go-github-major-migration.md, .github/workflows/go-github-major-migration.lock.yml]
 
 concurrency:
   group: backend-ci-${{ github.ref }}
