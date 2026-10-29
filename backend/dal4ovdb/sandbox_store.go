@@ -15,8 +15,8 @@ import (
 const (
 	sandboxCollection         = "writableSandboxes"
 	sandboxOwnersCollection   = "writableSandboxOwners"
-	sandboxCapacityCollection = "writableSandboxCapacity"
-	sandboxCapacityID         = "active"
+	sandboxCapacityCollection = "state"
+	sandboxCapacityID         = "current"
 )
 
 // sandboxRecord stores branch identifiers and byte measurements only;
@@ -51,7 +51,7 @@ type sandboxOwnerRecord struct {
 
 type sandboxCapacityRecord struct {
 	InitializationVersion int `json:"initializationVersion" firestore:"initializationVersion"`
-	Reservations          int `json:"reservations" firestore:"reservations"`
+	Reservations          int `json:"writableSandboxReservations" firestore:"writableSandboxReservations"`
 }
 
 type SandboxStore struct{ db dal.DB }
@@ -71,7 +71,7 @@ func (s *SandboxStore) Reserve(ctx context.Context, candidate sandbox4ovdb.Sandb
 	var replay bool
 	err := s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		capacity := new(sandboxCapacityRecord)
-		capacityRecord := record.NewRecordWithData(globalKey(sandboxCapacityCollection, sandboxCapacityID), capacity)
+		capacityRecord := record.NewRecordWithData(CurrentStateKey(), capacity)
 		owner := new(sandboxOwnerRecord)
 		ownerRecord := record.NewRecordWithData(globalKey(sandboxOwnersCollection, candidate.OwnerUserID), owner)
 		if err := tx.Get(ctx, capacityRecord); err != nil {
@@ -282,7 +282,7 @@ func (s *SandboxStore) CompleteDelete(ctx context.Context, ownerID, id string) e
 			return sandbox4ovdb.ErrSandboxBusy
 		}
 		capacity := new(sandboxCapacityRecord)
-		capacityRef := record.NewRecordWithData(globalKey(sandboxCapacityCollection, sandboxCapacityID), capacity)
+		capacityRef := record.NewRecordWithData(CurrentStateKey(), capacity)
 		if err = tx.Get(ctx, capacityRef); err != nil && !record.IsNotFound(err) {
 			return err
 		}
