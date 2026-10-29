@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "repositories": {
+    "sneat-co/ovdb": {
+      "sites": [
+        {
+          "file": "backend/firestore4ovdb/space_snapshot_reader.go",
+          "import": "cloud.google.com/go/firestore",
+          "sha256": "4c56e37d690bcdf433c99385c6fb4dff9668d4753d460c8eb5e051bf6c1d6380",
+          "class": "read-only-native-owner",
+          "owner": "sneat-co/ovdb/backend",
+          "rationale": "SnapshotReader discovers recursive spaces subtree, SDK Collections/Documents/Get only; fixed root spaces. Source identical to Sneat-pinned dbd41e4 for this package.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/sneat-co/ovdb/blob/4f7bd31a8d4cc5527df10953fe16841bb3bd5ea9/backend/firestore4ovdb/space_snapshot_reader_test.go#L85"
+        },
+        {
+          "file": "backend/firestore4ovdb/space_snapshot_reader_test.go",
+          "import": "cloud.google.com/go/firestore",
+          "sha256": "e753541768339b1fab0b914650c3a1c5c3ff1118f53819372ee6fa6a2d22b8aa",
+          "class": "test-only",
+          "owner": "sneat-co/ovdb/backend",
+          "rationale": "Test-only SDK types, fixtures or emulator operations. This classification does not claim emulator execution; file changes require manifest consistency and separate review.",
+          "review": "sha256:b8b9c1fe0c4c4acc98d21637cdf4bb54181ea3b6b02f609db3d80a7558dc92d3",
+          "test": "https://github.com/sneat-co/ovdb/blob/4f7bd31a8d4cc5527df10953fe16841bb3bd5ea9/backend/firestore4ovdb/space_snapshot_reader_test.go#L85"
+        }
+      ]
+    }
+  }
+}
