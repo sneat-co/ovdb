@@ -14,6 +14,12 @@ var ErrCapacityUninitialized = errors.New("OVDB resource capacity namespace is n
 // user and space grants retain their independently scoped authority.
 func globalRootKey() *record.Key { return record.NewKeyWithID("ext", "ovdb") }
 
+// CurrentStateKey is the singleton for mutable OVDB operational counters.
+func CurrentStateKey() *record.Key { return globalKey("state", "current") }
+
+// CurrentSettingsKey is the singleton for OVDB configuration, separate from state.
+func CurrentSettingsKey() *record.Key { return globalKey("settings", "current") }
+
 func globalKey(collection, id string) *record.Key {
 	return record.NewKeyWithParentAndID(globalRootKey(), collection, id)
 }

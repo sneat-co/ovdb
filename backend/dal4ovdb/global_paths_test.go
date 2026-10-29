@@ -21,10 +21,13 @@ func TestGlobalStoresUseApprovedOVDBNamespace(t *testing.T) {
 		connectionsCollection: "connections", sessionsCollection: "connectionSessions", spaceConnectionsCollection: "spaceConnections",
 		exportsCollection: "spaceExports", deviceAuthorizationsCollection: "deviceAuthorizations", deviceUserCodesCollection: "deviceUserCodes", deviceAccessTokensCollection: "accessTokens",
 		demoSessionsCollection: "demoSessions", demoOwnersCollection: "demoSessionOwners", demoCapacityCollection: "demoSessionCapacity",
-		sandboxCollection: "writableSandboxes", sandboxOwnersCollection: "writableSandboxOwners", sandboxCapacityCollection: "writableSandboxCapacity",
+		sandboxCollection: "writableSandboxes", sandboxOwnersCollection: "writableSandboxOwners", sandboxCapacityCollection: "state",
 	}
 	if len(collections) != 13 {
 		t.Fatal("collection mapping collided")
+	}
+	if CurrentStateKey().String() != "ext/ovdb/state/current" || CurrentSettingsKey().String() != "ext/ovdb/settings/current" || sandboxCapacityID != "current" {
+		t.Fatal("OVDB singleton paths changed")
 	}
 	for collection, want := range collections {
 		if collection != want {
