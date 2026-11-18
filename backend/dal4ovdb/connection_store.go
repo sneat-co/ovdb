@@ -15,9 +15,9 @@ import (
 )
 
 const (
-	connectionsCollection      = "ovdbConnections"
-	sessionsCollection         = "ovdbConnectionSessions"
-	spaceConnectionsCollection = "ovdbSpaceConnections"
+	connectionsCollection      = "connections"
+	sessionsCollection         = "connectionSessions"
+	spaceConnectionsCollection = "spaceConnections"
 )
 
 type spaceConnectionRef struct {
@@ -40,7 +40,7 @@ func NewConnectionStore(db dal.DB) (*ConnectionStore, error) {
 
 func (s *ConnectionStore) GetConnection(ctx context.Context, id string) (*connection4ovdb.Connection, error) {
 	connection := new(connection4ovdb.Connection)
-	r := record.NewRecordWithData(record.NewKeyWithID(connectionsCollection, id), connection)
+	r := record.NewRecordWithData(globalKey(connectionsCollection, id), connection)
 	if err := s.db.Get(ctx, r); err != nil {
 		if record.IsNotFound(err) {
 			return nil, connection4ovdb.ErrConnectionNotFound
@@ -63,7 +63,7 @@ func GetConnectionForSpace(ctx context.Context, getter dal.ReadSession, applicat
 		return nil, fmt.Errorf("application and Space ids are required")
 	}
 	ref := new(spaceConnectionRef)
-	key := record.NewKeyWithID(spaceConnectionsCollection, spaceConnectionRefID(applicationID, spaceID))
+	key := globalKey(spaceConnectionsCollection, spaceConnectionRefID(applicationID, spaceID))
 	r := record.NewRecordWithData(key, ref)
 	if err := getter.Get(ctx, r); err != nil {
 		if record.IsNotFound(err) {
@@ -75,7 +75,7 @@ func GetConnectionForSpace(ctx context.Context, getter dal.ReadSession, applicat
 		return nil, fmt.Errorf("invalid connection reference for Space: corrupt identity")
 	}
 	connection := new(connection4ovdb.Connection)
-	connectionRecord := record.NewRecordWithData(record.NewKeyWithID(connectionsCollection, ref.ConnectionID), connection)
+	connectionRecord := record.NewRecordWithData(globalKey(connectionsCollection, ref.ConnectionID), connection)
 	if err := getter.Get(ctx, connectionRecord); err != nil {
 		if record.IsNotFound(err) {
 			return nil, connection4ovdb.ErrConnectionNotFound
@@ -149,7 +149,7 @@ func (s *ConnectionStore) UpdateConnection(ctx context.Context, id string, updat
 
 func getConnectionTx(ctx context.Context, tx dal.ReadwriteTransaction, id string) (*connection4ovdb.Connection, error) {
 	connection := new(connection4ovdb.Connection)
-	key := record.NewKeyWithID(connectionsCollection, id)
+	key := globalKey(connectionsCollection, id)
 	r := record.NewRecordWithData(key, connection)
 	if err := tx.Get(ctx, r); err != nil {
 		if record.IsNotFound(err) {
@@ -170,7 +170,7 @@ func putConnectionTx(ctx context.Context, tx dal.ReadwriteTransaction, connectio
 	}
 	refs := make([]pendingRef, 0, len(connection.SpaceIDs))
 	for _, spaceID := range connection.SpaceIDs {
-		refKey := record.NewKeyWithID(spaceConnectionsCollection, spaceConnectionRefID(connection.ApplicationID, spaceID))
+		refKey := globalKey(spaceConnectionsCollection, spaceConnectionRefID(connection.ApplicationID, spaceID))
 		existing := new(spaceConnectionRef)
 		existingRecord := record.NewRecordWithData(refKey, existing)
 		if err := tx.Get(ctx, existingRecord); err == nil {
@@ -183,7 +183,7 @@ func putConnectionTx(ctx context.Context, tx dal.ReadwriteTransaction, connectio
 		ref := &spaceConnectionRef{ApplicationID: connection.ApplicationID, SpaceID: spaceID, ConnectionID: connection.ID}
 		refs = append(refs, pendingRef{key: refKey, ref: ref})
 	}
-	connectionKey := record.NewKeyWithID(connectionsCollection, connection.ID)
+	connectionKey := globalKey(connectionsCollection, connection.ID)
 	connectionRecord := record.NewRecordWithData(connectionKey, connection)
 	if err := tx.Set(ctx, connectionRecord); err != nil {
 		return err
@@ -230,7 +230,7 @@ func (s *ConnectionStore) CreateSession(ctx context.Context, session *connection
 		return err
 	}
 	return s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		key := record.NewKeyWithID(sessionsCollection, session.ID)
+		key := globalKey(sessionsCollection, session.ID)
 		existing := new(connection4ovdb.Session)
 		r := record.NewRecordWithData(key, existing)
 		if err := tx.Get(ctx, r); err == nil {
@@ -244,7 +244,7 @@ func (s *ConnectionStore) CreateSession(ctx context.Context, session *connection
 
 func (s *ConnectionStore) ConsumeSession(ctx context.Context, id string, nonceHash []byte, applicationID, userID string, now time.Time) (consumed *connection4ovdb.Session, err error) {
 	err = s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		key := record.NewKeyWithID(sessionsCollection, id)
+		key := globalKey(sessionsCollection, id)
 		session := new(connection4ovdb.Session)
 		r := record.NewRecordWithData(key, session)
 		if getErr := tx.Get(ctx, r); getErr != nil {
