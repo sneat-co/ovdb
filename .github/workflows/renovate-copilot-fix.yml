@@ -42,7 +42,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: sneat-co/cicd/actions/renovate-copilot-fix@main
+      - uses: sneat-co/cicd/actions/renovate-copilot-fix@295ec306a0d49bd2be9bfbbca08f959d7f293cd5
         with:
           copilot-trigger-token: ${{ secrets.COPILOT_TRIGGER_TOKEN }}
           check-hint: "(cd backend && go vet ./... && go test ./...)"
