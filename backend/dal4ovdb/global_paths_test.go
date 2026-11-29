@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dal-go/dalgo/adapters/dalgo2memory"
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/sneat-co/ovdb/backend/connection4ovdb"
@@ -14,6 +13,7 @@ import (
 	"github.com/sneat-co/ovdb/backend/deviceauth4ovdb"
 	"github.com/sneat-co/ovdb/backend/export4ovdb"
 	"github.com/sneat-co/ovdb/backend/sandbox4ovdb"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
 
 func TestGlobalStoresUseApprovedOVDBNamespace(t *testing.T) {
@@ -64,7 +64,7 @@ func (db scopedQueryDB) ExecuteQueryToRecordsReader(ctx context.Context, q dal.Q
 	return db.DB.ExecuteQueryToRecordsReader(ctx, q)
 }
 func TestGlobalStoreQueriesAndResultEnvelopesStayScoped(t *testing.T) {
-	db := scopedQueryDB{DB: dalgo2memory.New(dalgo2memory.FirestoreProfile()), t: t, collections: map[string]int{}}
+	db := scopedQueryDB{DB: sneatcoretesting.NewInMemoryTestDB(), t: t, collections: map[string]int{}}
 	auth, _ := NewDeviceAuthStore(db)
 	now := time.Now().UTC()
 	if _, err := auth.ListAccessTokens(t.Context(), "owner", 10); err != nil {
@@ -89,7 +89,7 @@ func TestGlobalStoreQueriesAndResultEnvelopesStayScoped(t *testing.T) {
 }
 
 func TestOldRootDataCannotAuthorizeOrResolveConnections(t *testing.T) {
-	db := dalgo2memory.New(dalgo2memory.FirestoreProfile())
+	db := sneatcoretesting.NewInMemoryTestDB()
 	now := time.Now().UTC()
 	token := &deviceauth4ovdb.AccessToken{AuthorizationID: "auth", DeviceID: "device", ClientID: deviceauth4ovdb.ClientIDOvdbCLI, UserID: "owner", Scopes: []string{deviceauth4ovdb.ScopeAccountRead}, CreatedAt: now.Add(-time.Hour), ExpiresAt: now.Add(time.Hour)}
 	if err := token.Validate(); err != nil {
@@ -182,7 +182,7 @@ func newInitializedDemoSessionStore(t *testing.T, db dal.DB) (*DemoSessionStore,
 func TestCapacityNamespaceRequiresExplicitInitialization(t *testing.T) {
 	for _, state := range []string{"missing", "uninitialized", "negative"} {
 		t.Run(state, func(t *testing.T) {
-			db := dalgo2memory.New(dalgo2memory.FirestoreProfile())
+			db := sneatcoretesting.NewInMemoryTestDB()
 			if state != "missing" {
 				version, count := 0, 0
 				if state == "negative" {

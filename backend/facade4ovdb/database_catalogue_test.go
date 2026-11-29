@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dal-go/dalgo/adapters/dalgo2memory"
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	cloud "github.com/openvaultdb/openvaultdb-go/cloud"
@@ -21,6 +20,7 @@ import (
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 	"github.com/strongo/strongoapp/person"
 	"github.com/strongo/strongoapp/with"
 )
@@ -119,7 +119,7 @@ func TestDatabaseCatalogueHelpersRejectUnsafeInputs(t *testing.T) {
 }
 
 func TestDatabaseCatalogueMissingProfileAndInvalidRequest(t *testing.T) {
-	db := dalgo2memory.New(dalgo2memory.FirestoreProfile())
+	db := sneatcoretesting.NewInMemoryTestDB()
 	ctx := facade.WithSneatDB(context.Background(), db)
 	catalogue, err := NewDatabaseCatalogue(ctx)
 	if err != nil {
@@ -142,7 +142,7 @@ func seededDatabaseCatalogue(t *testing.T) (context.Context, dal.DB, DatabaseCat
 	const userID = "facade-catalogue-user"
 	spaceID := coretypes.SpaceID("facadepersonal")
 	now := time.Date(2026, time.September, 2, 12, 0, 0, 0, time.UTC)
-	db := dalgo2memory.New(dalgo2memory.FirestoreProfile())
+	db := sneatcoretesting.NewInMemoryTestDB()
 	ctx := facade.WithSneatDB(context.Background(), db)
 	user := dbo4userus.NewUserEntry(userID)
 	user.Data.ContactBase = briefs4contactus.ContactBase{ContactBrief: briefs4contactus.ContactBrief{Type: briefs4contactus.ContactTypePerson, Gender: "unknown", AgeGroup: "unknown", Names: &person.NameFields{FirstName: "Facade", LastName: "User"}}, Status: dbmodels.StatusActive}

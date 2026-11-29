@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dal-go/dalgo/adapters/dalgo2memory"
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/sneat-co/ovdb/backend/demo4ovdb"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
 
 // readBeforeWriteDB is intentionally small and strict: Firestore transactions
@@ -154,7 +154,7 @@ func TestDemoSessionStoreNeverReadsAfterFirestoreWriteAcrossLifecycle(t *testing
 }
 
 func TestExpiredQuerySkipsMoreThanOneHundredCleanedSessionsBeforeLimit(t *testing.T) {
-	db := dalgo2memory.New(dalgo2memory.FirestoreProfile())
+	db := sneatcoretesting.NewInMemoryTestDB()
 	store, err := newInitializedDemoSessionStore(t, db)
 	if err != nil {
 		t.Fatal(err)
@@ -182,7 +182,7 @@ func TestExpiredQuerySkipsMoreThanOneHundredCleanedSessionsBeforeLimit(t *testin
 }
 
 func TestDemoSessionStoreRecoversUncertainReservationOnlyAfterDurableReconcile(t *testing.T) {
-	db := dalgo2memory.New(dalgo2memory.FirestoreProfile())
+	db := sneatcoretesting.NewInMemoryTestDB()
 	store, err := newInitializedDemoSessionStore(t, db)
 	if err != nil {
 		t.Fatal(err)
@@ -226,7 +226,7 @@ func TestDemoSessionStoreRecoversUncertainReservationOnlyAfterDurableReconcile(t
 }
 
 func TestDemoSessionStoreAdmissionReplayExpiryAndCapacityBranches(t *testing.T) {
-	db := dalgo2memory.New(dalgo2memory.FirestoreProfile())
+	db := sneatcoretesting.NewInMemoryTestDB()
 	store, err := newInitializedDemoSessionStore(t, db)
 	if err != nil {
 		t.Fatal(err)

@@ -6,12 +6,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dal-go/dalgo/adapters/dalgo2memory"
 	"github.com/sneat-co/ovdb/backend/sandbox4ovdb"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
 
 func TestSandboxStoreEnforcesOneGlobalSandboxPerOwnerAndReplaysIdempotently(t *testing.T) {
-	store, err := newInitializedSandboxStore(t, dalgo2memory.New(dalgo2memory.FirestoreProfile()))
+	store, err := newInitializedSandboxStore(t, sneatcoretesting.NewInMemoryTestDB())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +35,7 @@ func TestSandboxStoreEnforcesOneGlobalSandboxPerOwnerAndReplaysIdempotently(t *t
 func TestSandboxStoreNeverPersistsConnectionCredentials(t *testing.T) {
 	// The storage model has no endpoint, role, DSN, or password fields. Verify
 	// normal provisioning state round-trips only its public provider IDs.
-	store, err := newInitializedSandboxStore(t, dalgo2memory.New(dalgo2memory.FirestoreProfile()))
+	store, err := newInitializedSandboxStore(t, sneatcoretesting.NewInMemoryTestDB())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestSandboxStoreNeverPersistsConnectionCredentials(t *testing.T) {
 }
 
 func TestSandboxStoreExpiryCannotDeleteDuringActiveQueryLease(t *testing.T) {
-	store, err := newInitializedSandboxStore(t, dalgo2memory.New(dalgo2memory.FirestoreProfile()))
+	store, err := newInitializedSandboxStore(t, sneatcoretesting.NewInMemoryTestDB())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestSandboxStoreUncertainCleanupAndCapacityLifecycle(t *testing.T) {
 	if _, err := newInitializedSandboxStore(t, nil); err == nil {
 		t.Fatal("accepted nil DAL database")
 	}
-	store, err := newInitializedSandboxStore(t, dalgo2memory.New(dalgo2memory.FirestoreProfile()))
+	store, err := newInitializedSandboxStore(t, sneatcoretesting.NewInMemoryTestDB())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func TestSandboxStoreUncertainCleanupAndCapacityLifecycle(t *testing.T) {
 }
 
 func TestSandboxStoreExpiryUsesCreatedAtForInitializationAndActivityForActive(t *testing.T) {
-	store, err := newInitializedSandboxStore(t, dalgo2memory.New(dalgo2memory.FirestoreProfile()))
+	store, err := newInitializedSandboxStore(t, sneatcoretesting.NewInMemoryTestDB())
 	if err != nil {
 		t.Fatal(err)
 	}

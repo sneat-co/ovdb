@@ -5,12 +5,12 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/dal-go/dalgo/adapters/dalgo2memory"
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 	"github.com/sneat-co/sneat-go-core/sneatauth"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 	"github.com/strongo/strongoapp/appuser"
 )
 
@@ -40,7 +40,7 @@ func validDemoFirebaseUser(uid string) *sneatauth.AuthUserInfo {
 }
 
 func TestEnsureDemoPlatformProfileCreatesCanonicalFreshProfile(t *testing.T) {
-	db := dalgo2memory.New(dalgo2memory.FirestoreProfile())
+	db := sneatcoretesting.NewInMemoryTestDB()
 	owner := "fresh-demo-owner"
 	calls := mockDemoFirebaseUser(t, validDemoFirebaseUser(owner), nil)
 	if err := ensureDemoPlatformProfile(trustedDemoProfileContext(db), owner); err != nil {
@@ -71,7 +71,7 @@ func TestEnsureDemoPlatformProfileRefusesMissingMetadataDisabledAndMismatchedUse
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			db := dalgo2memory.New(dalgo2memory.FirestoreProfile())
+			db := sneatcoretesting.NewInMemoryTestDB()
 			mockDemoFirebaseUser(t, tt.user, nil)
 			if err := ensureDemoPlatformProfile(tt.ctx(db), "owner"); err == nil {
 				t.Fatal("unsafe profile bootstrap succeeded")
@@ -85,7 +85,7 @@ func TestEnsureDemoPlatformProfileRefusesMissingMetadataDisabledAndMismatchedUse
 }
 
 func TestEnsureDemoPlatformProfileSelectsDeterministicLinkedProvider(t *testing.T) {
-	db := dalgo2memory.New(dalgo2memory.FirestoreProfile())
+	db := sneatcoretesting.NewInMemoryTestDB()
 	owner := "linked-demo-owner"
 	userInfo := validDemoFirebaseUser(owner)
 	userInfo.ProviderUserInfo = append(userInfo.ProviderUserInfo,
@@ -106,7 +106,7 @@ func TestEnsureDemoPlatformProfileSelectsDeterministicLinkedProvider(t *testing.
 }
 
 func TestEnsureDemoPlatformProfileLeavesExistingProfileUntouched(t *testing.T) {
-	db := dalgo2memory.New(dalgo2memory.FirestoreProfile())
+	db := sneatcoretesting.NewInMemoryTestDB()
 	owner := "existing-demo-owner"
 	mockDemoFirebaseUser(t, validDemoFirebaseUser(owner), nil)
 	ctx := trustedDemoProfileContext(db)

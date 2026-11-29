@@ -4,12 +4,12 @@ import (
 	"context"
 	"testing"
 
-	"github.com/dal-go/dalgo/adapters/dalgo2memory"
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 	"github.com/strongo/strongoapp/person"
 	"github.com/strongo/strongoapp/with"
 )
@@ -29,7 +29,7 @@ func TestRequireRegisteredSandboxOwnerRejectsMissingAnonymousAndMismatchedProfil
 		{name: "registered", owner: "user-a", profile: true, contextUser: "user-a"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			db := dalgo2memory.New(dalgo2memory.FirestoreProfile())
+			db := sneatcoretesting.NewInMemoryTestDB()
 			if tc.profile {
 				user := dbo4userus.NewUserEntryWithDbo(tc.owner, &dbo4userus.UserDbo{IsAnonymous: tc.anonymous, ContactBase: briefs4contactus.ContactBase{ContactBrief: briefs4contactus.ContactBrief{Type: briefs4contactus.ContactTypePerson, Gender: dbmodels.GenderUnknown, AgeGroup: dbmodels.AgeGroupAdult, Names: &person.NameFields{FirstName: "Demo"}}, Status: dbmodels.StatusActive}})
 				user.Data.CountryID = with.UnknownCountryID

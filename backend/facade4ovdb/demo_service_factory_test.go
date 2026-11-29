@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dal-go/dalgo/adapters/dalgo2memory"
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/sneat-co/ovdb/backend/dal4ovdb"
@@ -30,7 +29,7 @@ func validDemoServiceConfig() DemoServiceConfig {
 }
 
 func TestNewConfiguredDemoSessionsUsesBackendOwnedComposition(t *testing.T) {
-	ctx := facade.WithSneatDB(context.Background(), dalgo2memory.New(dalgo2memory.FirestoreProfile()))
+	ctx := facade.WithSneatDB(context.Background(), sneatcoretesting.NewInMemoryTestDB())
 	service, err := NewConfiguredDemoSessions(ctx, validDemoServiceConfig())
 	if err != nil {
 		t.Fatal(err)

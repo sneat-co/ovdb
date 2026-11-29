@@ -7,12 +7,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dal-go/dalgo/adapters/dalgo2memory"
 	"github.com/sneat-co/ovdb/backend/deviceauth4ovdb"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
 
 func TestDeviceAuthStoreLifecycleAndPolling(t *testing.T) {
-	db := dalgo2memory.New(dalgo2memory.FirestoreProfile())
+	db := sneatcoretesting.NewInMemoryTestDB()
 	store, err := NewDeviceAuthStore(db)
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +97,7 @@ func TestDeviceAuthStoreLifecycleAndPolling(t *testing.T) {
 }
 
 func TestDeviceAuthStoreDecisionAndExpiryOutcomes(t *testing.T) {
-	store, err := NewDeviceAuthStore(dalgo2memory.New(dalgo2memory.FirestoreProfile()))
+	store, err := NewDeviceAuthStore(sneatcoretesting.NewInMemoryTestDB())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestDeviceAuthStoreValidation(t *testing.T) {
 	if _, err := NewDeviceAuthStore(nil); err == nil {
 		t.Fatal("expected nil database rejection")
 	}
-	store, err := NewDeviceAuthStore(dalgo2memory.New(dalgo2memory.FirestoreProfile()))
+	store, err := NewDeviceAuthStore(sneatcoretesting.NewInMemoryTestDB())
 	if err != nil {
 		t.Fatal(err)
 	}
