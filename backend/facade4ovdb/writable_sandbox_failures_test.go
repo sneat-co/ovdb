@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dal-go/dalgo/adapters/dalgo2memory"
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/ovdb/backend/sandbox4ovdb"
 	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
 
 func TestWritableSandboxAdapterDeniesAllOperationsBeforeServiceForInvalidIdentity(t *testing.T) {
@@ -45,7 +45,7 @@ func TestWritableSandboxRegisteredOwnerPropagatesUnavailableProfileStore(t *test
 }
 
 func TestConfiguredWritableSandboxRejectsIncompleteHostConfiguration(t *testing.T) {
-	db := dalgo2memory.New(dalgo2memory.FirestoreProfile())
+	db := sneatcoretesting.NewInMemoryTestDB()
 	ctx := facade.WithSneatDB(context.Background(), db)
 	valid := WritableSandboxConfig{Enabled: true, NeonAPIKey: "test-key", NeonProjectID: "project-test", NeonSourceBranchID: "branch-test", NeonAdminRole: "owner", NeonWriterPasswordKey: "01234567890123456789012345678901"}
 	for _, tc := range []struct {

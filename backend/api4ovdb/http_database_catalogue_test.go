@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dal-go/dalgo/adapters/dalgo2memory"
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	cloud "github.com/openvaultdb/openvaultdb-go/cloud"
@@ -30,6 +29,7 @@ import (
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 	"github.com/strongo/strongoapp/person"
 	"github.com/strongo/strongoapp/with"
 )
@@ -128,7 +128,7 @@ func TestCloudDatabaseHTTPMapsInvalidTokenAndUnavailableDetailSafely(t *testing.
 func TestCloudDatabaseHTTPJourneyReadsPersistedRegistrationsAndRechecksMembership(t *testing.T) {
 	const userID = "catalogue-user"
 	spaceID := coretypes.SpaceID("personalspace")
-	db := dalgo2memory.New(dalgo2memory.FirestoreProfile())
+	db := sneatcoretesting.NewInMemoryTestDB()
 	requestContext := facade.WithSneatDB(context.Background(), db)
 	seedCataloguePersistence(t, requestContext, db, userID, spaceID)
 	setDeviceAuthProxySecret(t)
@@ -179,7 +179,7 @@ func TestCloudDatabaseHTTPJourneyReadsPersistedRegistrationsAndRechecksMembershi
 
 func TestCloudDatabaseAuthenticatedSubjectWithoutCoreProfileIsEmpty(t *testing.T) {
 	const userID = "device-only-user"
-	db := dalgo2memory.New(dalgo2memory.FirestoreProfile())
+	db := sneatcoretesting.NewInMemoryTestDB()
 	requestContext := facade.WithSneatDB(context.Background(), db)
 	setDeviceAuthProxySecret(t)
 	withDeviceAuthService(t, &fakeDeviceAuthService{userInfo: deviceauth4ovdb.UserInfoResponse{Subject: userID, Scope: deviceauth4ovdb.ScopeDatabasesRead}})
@@ -207,7 +207,7 @@ func TestCloudDatabaseAuthenticatedSubjectWithoutCoreProfileIsEmpty(t *testing.T
 func TestCloudDatabaseKeysetContinuationSurvivesDeletedPriorTarget(t *testing.T) {
 	const userID = "keyset-user"
 	spaceID := coretypes.SpaceID("keysetspace")
-	db := dalgo2memory.New(dalgo2memory.FirestoreProfile())
+	db := sneatcoretesting.NewInMemoryTestDB()
 	ctx := facade.WithSneatDB(context.Background(), db)
 	seedCataloguePersistence(t, ctx, db, userID, spaceID)
 	catalogue, err := facade4ovdb.NewDatabaseCatalogue(ctx)
@@ -228,7 +228,7 @@ func TestCloudDatabaseKeysetContinuationSurvivesDeletedPriorTarget(t *testing.T)
 func TestCloudDatabaseCandidateBudgetReturnsEmptyPageWithContinuation(t *testing.T) {
 	const userID = "budget-user"
 	spaceID := coretypes.SpaceID("zbudgetreal")
-	db := dalgo2memory.New(dalgo2memory.FirestoreProfile())
+	db := sneatcoretesting.NewInMemoryTestDB()
 	ctx := facade.WithSneatDB(context.Background(), db)
 	seedCataloguePersistence(t, ctx, db, userID, spaceID)
 	user := dbo4userus.NewUserEntry(userID)
@@ -261,7 +261,7 @@ func TestCloudDatabaseCandidateBudgetReturnsEmptyPageWithContinuation(t *testing
 func TestCloudDatabaseRetryDoesNotLeakPriorMembership(t *testing.T) {
 	const userID = "retry-user"
 	spaceID := coretypes.SpaceID("retryspace")
-	baseDB := dalgo2memory.New(dalgo2memory.FirestoreProfile())
+	baseDB := sneatcoretesting.NewInMemoryTestDB()
 	ctx := facade.WithSneatDB(context.Background(), baseDB)
 	seedCataloguePersistence(t, ctx, baseDB, userID, spaceID)
 	normalCatalogue, err := facade4ovdb.NewDatabaseCatalogue(ctx)
@@ -294,7 +294,7 @@ func TestCloudDatabaseRetryDoesNotLeakPriorMembership(t *testing.T) {
 func TestCloudDatabasePublicJourneyUsesRealTokensAndCurrentMembership(t *testing.T) {
 	const userID = "real-token-user"
 	spaceID := coretypes.SpaceID("realpersonal")
-	db := dalgo2memory.New(dalgo2memory.FirestoreProfile())
+	db := sneatcoretesting.NewInMemoryTestDB()
 	ctx := facade.WithSneatDB(context.Background(), db)
 	seedCataloguePersistence(t, ctx, db, userID, spaceID)
 	t.Setenv(const4ovdb.EnvDeviceAuthPepper, base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))

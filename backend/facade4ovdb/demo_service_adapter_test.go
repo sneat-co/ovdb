@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dal-go/dalgo/adapters/dalgo2memory"
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/sneat-co/ovdb/backend/dal4ovdb"
 	"github.com/sneat-co/ovdb/backend/demo4ovdb"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
 
 func TestDemoFacadeNeverReturnsSessionOriginHostname(t *testing.T) {
@@ -53,7 +53,7 @@ func (adapterEdge) Put(context.Context, string, demo4ovdb.EdgeSession) error { r
 func (adapterEdge) Delete(context.Context, string) error                     { return nil }
 
 func TestDemoServiceAdapterUsesLifecycleForCreateGetAndEnd(t *testing.T) {
-	db := dalgo2memory.New(dalgo2memory.FirestoreProfile())
+	db := sneatcoretesting.NewInMemoryTestDB()
 	if err := db.RunReadwriteTransaction(t.Context(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		capacity := map[string]int{"initializationVersion": 1, "reservations": 0}
 		key := record.NewKeyWithParentAndID(record.NewKeyWithID("ext", "ovdb"), "demoSessionCapacity", "active")

@@ -9,14 +9,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dal-go/dalgo/adapters/dalgo2memory"
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/ovdb/backend/const4ovdb"
 	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
 
 func TestNewDeviceAuthServiceFromRuntimeConfiguration(t *testing.T) {
-	ctx := facade.WithSneatDB(context.Background(), dalgo2memory.New(dalgo2memory.FirestoreProfile()))
+	ctx := facade.WithSneatDB(context.Background(), sneatcoretesting.NewInMemoryTestDB())
 	t.Setenv(const4ovdb.EnvDeviceAuthPepper, base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
 	t.Setenv(const4ovdb.EnvDeviceAuthPublicOrigin, "")
 	if _, err := NewDeviceAuthService(ctx); err != nil {
@@ -29,7 +29,7 @@ func TestNewDeviceAuthServiceFromRuntimeConfiguration(t *testing.T) {
 }
 
 func TestNewDeviceAuthServiceRejectsBadRuntimeConfiguration(t *testing.T) {
-	ctx := facade.WithSneatDB(context.Background(), dalgo2memory.New(dalgo2memory.FirestoreProfile()))
+	ctx := facade.WithSneatDB(context.Background(), sneatcoretesting.NewInMemoryTestDB())
 	t.Setenv(const4ovdb.EnvDeviceAuthPepper, "bad")
 	if _, err := NewDeviceAuthService(ctx); err == nil || !strings.Contains(err.Error(), const4ovdb.EnvDeviceAuthPepper) {
 		t.Fatalf("bad pepper error = %v", err)
