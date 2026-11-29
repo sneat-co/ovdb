@@ -57,7 +57,7 @@ concurrency:
 jobs:
   architecture:
     name: Architecture guard
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event.repository.private && vars.CI_RUNS_ON) || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@v6
       - name: Reject host and foreign implementation dependencies
@@ -96,7 +96,7 @@ jobs:
 
   backend:
     needs: architecture
-    uses: strongo/cicd/.github/workflows/workflow.yml@v1.14.8
+    uses: strongo/cicd/.github/workflows/workflow.yml@v1.27.0
     permissions:
       contents: write
     secrets:
