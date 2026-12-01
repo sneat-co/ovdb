@@ -39,7 +39,7 @@ jobs:
       (github.event.workflow_run.event == 'pull_request' &&
        github.event.workflow_run.conclusion == 'failure' &&
        startsWith(github.event.workflow_run.head_branch, 'renovate/'))
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event.repository.private && vars.CI_RUNS_ON) || '"ubuntu-latest"') }}
     timeout-minutes: 5
     steps:
       - uses: sneat-co/cicd/actions/renovate-copilot-fix@295ec306a0d49bd2be9bfbbca08f959d7f293cd5
