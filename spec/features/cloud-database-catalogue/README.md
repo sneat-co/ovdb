@@ -1,11 +1,11 @@
 ---
-format: https://specscore.md/feature-specification
+format: https://specscore.org/feature-specification
 status: Stable
 ---
 
 # Feature: Cloud database catalogue
 
-> [SpecScore.**Studio**](https://specscore.studio): | [Explore](https://specscore.studio/app/github.com/sneat-co/ovdb/spec/features/cloud-database-catalogue?op=explore) | [Edit](https://specscore.studio/app/github.com/sneat-co/ovdb/spec/features/cloud-database-catalogue?op=edit) | [Ask question](https://specscore.studio/app/github.com/sneat-co/ovdb/spec/features/cloud-database-catalogue?op=ask) | [Request change](https://specscore.studio/app/github.com/sneat-co/ovdb/spec/features/cloud-database-catalogue?op=request-change) |
+> [SpecsCore.**Studio**](https://specscore.studio): | [Explore](https://specscore.studio/app/github.com/sneat-co/ovdb/spec/features/cloud-database-catalogue?op=explore) | [Edit](https://specscore.studio/app/github.com/sneat-co/ovdb/spec/features/cloud-database-catalogue?op=edit) | [Ask question](https://specscore.studio/app/github.com/sneat-co/ovdb/spec/features/cloud-database-catalogue?op=ask) | [Request change](https://specscore.studio/app/github.com/sneat-co/ovdb/spec/features/cloud-database-catalogue?op=request-change) |
 **Status:** Stable
 **Source Ideas:** —
 
@@ -94,4 +94,4 @@ and current `sneat/spaces/` path are source facts, not a product-policy choice.
    persisted legacy/current path pair? This is not needed for the current schema.
 
 ---
-*This document follows the https://specscore.md/feature-specification*
+*This document follows the https://specscore.org/feature-specification*
