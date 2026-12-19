@@ -1,11 +1,11 @@
 ---
-format: https://specscore.md/feature-specification
+format: https://specscore.org/feature-specification
 status: Implementing
 ---
 
 # Feature: Listus local database demo
 
-> [SpecScore.**Studio**](https://specscore.studio): | [Explore](https://specscore.studio/app/github.com/sneat-co/ovdb/spec/features/listus-local-demo?op=explore) | [Edit](https://specscore.studio/app/github.com/sneat-co/ovdb/spec/features/listus-local-demo?op=edit) | [Ask question](https://specscore.studio/app/github.com/sneat-co/ovdb/spec/features/listus-local-demo?op=ask) | [Request change](https://specscore.studio/app/github.com/sneat-co/ovdb/spec/features/listus-local-demo?op=request-change) |
+> [SpecsCore.**Studio**](https://specscore.studio): | [Explore](https://specscore.studio/app/github.com/sneat-co/ovdb/spec/features/listus-local-demo?op=explore) | [Edit](https://specscore.studio/app/github.com/sneat-co/ovdb/spec/features/listus-local-demo?op=edit) | [Ask question](https://specscore.studio/app/github.com/sneat-co/ovdb/spec/features/listus-local-demo?op=ask) | [Request change](https://specscore.studio/app/github.com/sneat-co/ovdb/spec/features/listus-local-demo?op=request-change) |
 **Status:** Implementing
 **Source Ideas:** —
 
@@ -195,4 +195,4 @@ The `sneat-go` host composition is paired with the backend candidate and stays
 disabled. Final consumer pins require provider release receipts before landing.
 
 ---
-*This document follows the https://specscore.md/feature-specification*
+*This document follows the https://specscore.org/feature-specification*
