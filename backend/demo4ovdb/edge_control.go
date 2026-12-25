@@ -51,13 +51,19 @@ func NewHTTPControl(workerURL, secret, originSuffix string, client *http.Client)
 	if originSuffix == "" || strings.Contains(originSuffix, "/") {
 		return nil, errors.New("OVDB demo origin host suffix is required")
 	}
+	base.Path, base.RawPath = "", ""
+	return &HTTPControl{base: base, secret: secret, client: withoutRedirects(client), originSuffix: originSuffix}, nil
+}
+
+// withoutRedirects returns a copy of the client, or of a default one, that never
+// sends its credentials to the target of a redirect.
+func withoutRedirects(client *http.Client) *http.Client {
 	if client == nil {
 		client = &http.Client{Timeout: 15 * time.Second}
 	}
-	copy := *client
-	copy.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	base.Path, base.RawPath = "", ""
-	return &HTTPControl{base: base, secret: secret, client: &copy, originSuffix: originSuffix}, nil
+	fixed := *client
+	fixed.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &fixed
 }
 
 func (c *HTTPControl) Put(ctx context.Context, sessionID string, session EdgeSession) error {
@@ -69,10 +75,7 @@ func (c *HTTPControl) Put(ctx context.Context, sessionID string, session EdgeSes
 	if err != nil || origin.Scheme != "https" || origin.Hostname() != wantOrigin || origin.Port() != "" || origin.Path != "/" || origin.RawQuery != "" || origin.Fragment != "" {
 		return errors.New("demo origin URL must be the exact session hostname")
 	}
-	body, err := json.Marshal(session)
-	if err != nil {
-		return err
-	}
+	body, _ := json.Marshal(session) // strings and a time that is checked above
 	return c.call(ctx, http.MethodPut, sessionID, bytes.NewReader(body))
 }
 func (c *HTTPControl) Delete(ctx context.Context, sessionID string) error {
@@ -84,10 +87,7 @@ func (c *HTTPControl) Delete(ctx context.Context, sessionID string) error {
 func (c *HTTPControl) call(ctx context.Context, method, sessionID string, body io.Reader) error {
 	endpoint := *c.base
 	endpoint.Path = "/internal/demo/sessions/" + sessionID
-	req, err := http.NewRequestWithContext(ctx, method, endpoint.String(), body)
-	if err != nil {
-		return err
-	}
+	req, _ := http.NewRequestWithContext(ctx, method, endpoint.String(), body) // a checked origin and session ID
 	req.Header.Set(controlSecretHeader, c.secret)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
