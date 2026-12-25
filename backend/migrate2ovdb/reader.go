@@ -90,15 +90,11 @@ func (r *FirestoreSpaceReader) readCollection(ctx context.Context, spaceID coret
 	records := make([]SpaceRecord, 0, len(dalRecords))
 	for _, rec := range dalRecords {
 		id, _ := rec.Key().ID.(string)
-		dataPtr, ok := rec.Data().(*map[string]any)
-		if !ok || dataPtr == nil {
-			return nil, fmt.Errorf("record %q data is not *map[string]any", id)
-		}
 		records = append(records, SpaceRecord{
 			Module:     ref.Module,
 			Collection: ref.Collection,
 			ID:         id,
-			Data:       *dataPtr,
+			Data:       *rec.Data().(*map[string]any),
 		})
 	}
 	return records, nil

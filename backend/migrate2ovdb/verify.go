@@ -1,10 +1,11 @@
 package migrate2ovdb
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"reflect"
-	"sort"
+	"slices"
 
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"gopkg.in/yaml.v3"
@@ -129,12 +130,8 @@ func Verify(
 		}
 	}
 
-	sort.Slice(divergences, func(i, j int) bool {
-		if divergences[i].Path == divergences[j].Path {
-			return divergences[i].Kind < divergences[j].Kind
-		}
-		return divergences[i].Path < divergences[j].Path
-	})
+	// Each path is reported once: it is either on both sides or on one of them.
+	slices.SortFunc(divergences, func(a, b Divergence) int { return cmp.Compare(a.Path, b.Path) })
 	result.Divergences = divergences
 	result.InSync = len(divergences) == 0
 	return result, nil
@@ -173,8 +170,5 @@ func yamlRoundTrip(data map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	var out map[string]any
-	if err = yaml.Unmarshal(encoded, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return out, yaml.Unmarshal(encoded, &out)
 }

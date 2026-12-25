@@ -388,9 +388,6 @@ func resolveScopes(client Client, requested []string) ([]string, error) {
 		}
 		unique[scope] = struct{}{}
 	}
-	if len(unique) == 0 {
-		return nil, ErrInvalidScope
-	}
 	resolved := make([]string, 0, len(unique))
 	for scope := range unique {
 		resolved = append(resolved, scope)
@@ -409,10 +406,8 @@ func normalizeUserCode(raw string) string {
 	return normalized.String()
 }
 
+// formatUserCode groups the 8 characters of a user code for reading.
 func formatUserCode(raw string) string {
 	normalized := normalizeUserCode(raw)
-	if len(normalized) <= 4 {
-		return normalized
-	}
 	return normalized[:4] + "-" + normalized[4:]
 }

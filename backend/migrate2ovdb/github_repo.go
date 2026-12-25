@@ -2,6 +2,7 @@ package migrate2ovdb
 
 import (
 	"context"
+	"errors"
 
 	dalgo2ghingitdb "github.com/ingitdb/dalgo2ingitdb4github"
 	"github.com/sneat-co/ovdb/backend/dbo4ovdb"
@@ -49,12 +50,9 @@ func NewRepoAccessFromGrant(grant *dbo4ovdb.GitHubGrantDbo, tokenProvider token4
 		// point of the shared Token(ctx)(string,error) seam.
 		TokenProvider: tokenProvider,
 	}
-	writer, err := dalgo2ghingitdb.NewTreeWriter(cfg)
-	if err != nil {
-		return nil, err
-	}
-	reader, err := dalgo2ghingitdb.NewGitHubFileReader(cfg)
-	if err != nil {
+	writer, writerErr := dalgo2ghingitdb.NewTreeWriter(cfg)
+	reader, readerErr := dalgo2ghingitdb.NewGitHubFileReader(cfg)
+	if err := errors.Join(writerErr, readerErr); err != nil {
 		return nil, err
 	}
 	return &RepoAccess{
