@@ -105,19 +105,18 @@ func NewInstallationVerifier(clientID, clientSecret string, options ...VerifierO
 // NewInstallationVerifierFromEnv builds a verifier from OVDB_GITHUB_OAUTH_CLIENT_ID
 // and OVDB_GITHUB_OAUTH_CLIENT_SECRET.
 //
-// It returns (nil, nil) when NEITHER credential is set, so callers can treat the
-// confused-deputy check as dormant-until-configured. It returns (nil, error) only on
-// a PARTIAL config (exactly one of the two set) — a misconfiguration that must not be
-// silently treated as "off", since that would look like the check is dormant when the
-// owner intended it on.
+// It returns (nil, nil) when NEITHER credential is set: the host cannot check who
+// controls an installation, and callers must refuse the connection. It returns
+// (nil, error) only on a PARTIAL config (exactly one of the two set), so the operator
+// is told which kind of misconfiguration it is.
 func NewInstallationVerifierFromEnv(options ...VerifierOption) (*InstallationVerifier, error) {
 	clientID := strings.TrimSpace(os.Getenv(const4ovdb.EnvGitHubOAuthClientID))
 	clientSecret := strings.TrimSpace(os.Getenv(const4ovdb.EnvGitHubOAuthClientSecret))
 	switch {
 	case clientID == "" && clientSecret == "":
-		return nil, nil // dormant: OAuth not configured yet
+		return nil, nil // OAuth not configured: callers must refuse
 	case clientID == "" || clientSecret == "":
-		return nil, fmt.Errorf("OVDB GitHub OAuth is half-configured: set BOTH %s and %s (or neither)",
+		return nil, fmt.Errorf("OVDB GitHub OAuth is half-configured: set BOTH %s and %s; trying again will not help until the server operator does",
 			const4ovdb.EnvGitHubOAuthClientID, const4ovdb.EnvGitHubOAuthClientSecret)
 	}
 	return NewInstallationVerifier(clientID, clientSecret, options...)

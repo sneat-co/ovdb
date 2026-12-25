@@ -18,6 +18,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/strongo/logus"
 )
 
 const SneatAppApplicationID = "sneat.app"
@@ -110,6 +111,9 @@ func StartGitHubConnection(ctx facade.ContextWithUser, request dto4spaceus.Space
 	}, nil
 }
 
+// errGitHubConnectionUnavailable names no setting: the caller may not be an admin.
+var errGitHubConnectionUnavailable = errors.New("this server cannot complete a GitHub connection now; ask a Space admin or the server operator")
+
 func CompleteGitHubConnection(ctx facade.ContextWithUser, request CompleteGitHubConnectionRequest) (GitHubConnectionResponse, error) {
 	if err := request.Validate(); err != nil {
 		return GitHubConnectionResponse{}, err
@@ -120,7 +124,10 @@ func CompleteGitHubConnection(ctx facade.ContextWithUser, request CompleteGitHub
 	}
 	service, err := newGitHubConnectionService(ctx)
 	if err != nil {
-		return GitHubConnectionResponse{}, err
+		// Only the state says which space this is, and only the service reads it, so
+		// the caller is not known to be an admin: the reason goes to the log.
+		logus.Errorf(ctx, "OVDB: cannot complete a GitHub connection: %v", err)
+		return GitHubConnectionResponse{}, errGitHubConnectionUnavailable
 	}
 	connection, err := service.Complete(ctx, onboarding4ovdb.CompleteRequest{
 		ApplicationID: SneatAppApplicationID, UserID: userID,
@@ -181,7 +188,7 @@ func defaultGitHubConnectionService(ctx context.Context) (*onboarding4ovdb.Servi
 		return nil, fmt.Errorf("configure GitHub installation verifier: %w", err)
 	}
 	if verifier == nil {
-		return nil, errors.New("GitHub installation verifier is not configured")
+		return nil, errInstallationCheckNotConfigured
 	}
 	minter, minterErr := token4ovdb.NewMinterFromEnv()
 	provider, providerErr := onboarding4ovdb.NewGitHubProvider(minter, nil, "")
