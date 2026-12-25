@@ -24,8 +24,8 @@ func TestNewInstallationVerifier_errors(t *testing.T) {
 	}
 }
 
-func TestNewInstallationVerifierFromEnv_dormantAndHalfConfigured(t *testing.T) {
-	t.Run("neither set -> dormant (nil, nil)", func(t *testing.T) {
+func TestNewInstallationVerifierFromEnv_unconfiguredAndHalfConfigured(t *testing.T) {
+	t.Run("neither set -> no verifier (nil, nil)", func(t *testing.T) {
 		t.Setenv(const4ovdb.EnvGitHubOAuthClientID, "")
 		t.Setenv(const4ovdb.EnvGitHubOAuthClientSecret, "")
 		v, err := NewInstallationVerifierFromEnv()

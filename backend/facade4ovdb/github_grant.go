@@ -31,8 +31,7 @@ type SetGitHubGrantRequest struct {
 	Branch string `json:"branch,omitempty"`
 	// Code is the OAuth code from the GitHub App install callback. It is exchanged
 	// for a user-to-server token to prove the caller controls the claimed
-	// InstallationID + Repo (anti-confused-deputy check, Decision 2). Required once
-	// the OAuth client credentials are configured; ignored while they are not.
+	// InstallationID + Repo (anti-confused-deputy check, Decision 2). Required.
 	Code string `json:"code,omitempty"`
 }
 
@@ -89,11 +88,17 @@ func SetGitHubGrant(ctx facade.ContextWithUser, request SetGitHubGrantRequest) (
 		return response, err
 	}
 
+	// Admins only, before the check below: its refusals name the operator's settings.
+	// The transaction checks again, so that the write cannot outlive the role.
+	if err = requireSpaceAdmin(ctx, request.SpaceRequest, ctx.User().GetUserID()); err != nil {
+		return response, err
+	}
+
 	// Anti-confused-deputy (Decision 2): prove the caller actually controls the
 	// client-supplied installationID (and repo) BEFORE writing the grant, so user A
 	// cannot bind their space to user B's installation. This is a network call, kept
-	// OUTSIDE the Firestore transaction below. Dormant (no-op) until the GitHub App
-	// OAuth client credentials are configured; mandatory once they are.
+	// OUTSIDE the Firestore transaction below. Without the GitHub App OAuth client
+	// credentials nothing can be proved, so the grant is refused.
 	if err = verifyInstallationControl(ctx, request.Code, request.InstallationID, request.Repo); err != nil {
 		return response, err
 	}
