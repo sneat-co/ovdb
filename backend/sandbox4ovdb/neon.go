@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -23,7 +24,27 @@ type NeonClient struct {
 	baseURL *url.URL
 	apiKey  string
 	http    *http.Client
+	now     func() time.Time
+	wait    waitFunc
 }
+
+// waitFunc waits for a while, or until the context is done.
+type waitFunc func(ctx context.Context, d time.Duration) error
+
+func wait(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+// pollInterval is the time between two reads of the state of a Neon resource.
+const pollInterval = time.Second
+
 type NeonConfig struct {
 	APIKey, BaseURL string
 	HTTPClient      *http.Client
@@ -47,7 +68,7 @@ func NewNeonClient(c NeonConfig) (*NeonClient, error) {
 	if c.HTTPClient == nil {
 		c.HTTPClient = &http.Client{Timeout: 20 * time.Second}
 	}
-	return &NeonClient{baseURL: u, apiKey: c.APIKey, http: c.HTTPClient}, nil
+	return &NeonClient{baseURL: u, apiKey: c.APIKey, http: c.HTTPClient, now: time.Now, wait: wait}, nil
 }
 
 // NeonConnection holds a transient provider secret. Never persist, JSON encode,
@@ -89,6 +110,24 @@ func (e *neonAPIError) Error() string {
 	return fmt.Sprintf("neon API returned HTTP %d for %s", e.Status, e.Method)
 }
 
+// neonStatus returns the HTTP status with which the Neon API refused a request,
+// or 0 when it did not.
+func neonStatus(err error) int {
+	var apiErr *neonAPIError
+	if errors.As(err, &apiErr) {
+		return apiErr.Status
+	}
+	return 0
+}
+
+func projectPath(projectID, path string) string {
+	return "/projects/" + url.PathEscape(projectID) + path
+}
+
+func branchPath(projectID, branchID, path string) string {
+	return projectPath(projectID, "/branches/"+url.PathEscape(branchID)+path)
+}
+
 type BranchConnectionProvider interface {
 	ConnectionInfo(context.Context, string, string, string, string) (NeonConnection, error)
 	RevealRolePassword(context.Context, string, string, string) (string, error)
@@ -101,7 +140,7 @@ func (c *NeonClient) RevealRolePassword(ctx context.Context, projectID, branchID
 	var response struct {
 		Password string `json:"password"`
 	}
-	path := "/projects/" + url.PathEscape(projectID) + "/branches/" + url.PathEscape(branchID) + "/roles/" + url.PathEscape(roleName) + "/reveal_password"
+	path := branchPath(projectID, branchID, "/roles/"+url.PathEscape(roleName)+"/reveal_password")
 	if err := c.do(ctx, http.MethodGet, path, nil, nil, http.StatusOK, &response); err != nil {
 		return "", err
 	}
@@ -126,7 +165,7 @@ func (c *NeonClient) ResetRolePassword(ctx context.Context, projectID, branchID,
 		} `json:"role"`
 		Operations []neonOperation `json:"operations"`
 	}
-	path := "/projects/" + url.PathEscape(projectID) + "/branches/" + url.PathEscape(branchID) + "/roles/" + url.PathEscape(roleName) + "/reset_password"
+	path := branchPath(projectID, branchID, "/roles/"+url.PathEscape(roleName)+"/reset_password")
 	if err := c.do(ctx, http.MethodPost, path, nil, nil, http.StatusOK, &response); err != nil {
 		var apiErr *neonAPIError
 		if errors.As(err, &apiErr) && apiErr.Status == http.StatusUnprocessableEntity && apiErr.Code == "ROLE_PROTECTED" {
@@ -148,7 +187,7 @@ func (c *NeonClient) GetBranch(ctx context.Context, projectID, branchID string) 
 	var response struct {
 		Branch NeonBranch `json:"branch"`
 	}
-	path := "/projects/" + url.PathEscape(projectID) + "/branches/" + url.PathEscape(branchID)
+	path := branchPath(projectID, branchID, "")
 	if err := c.do(ctx, http.MethodGet, path, nil, nil, http.StatusOK, &response); err != nil {
 		return NeonBranch{}, err
 	}
@@ -178,7 +217,7 @@ func (c *NeonClient) CreateChildBranch(ctx context.Context, projectID, parentBra
 		} `json:"endpoints"`
 		Operations []neonOperation `json:"operations"`
 	}
-	if err := c.do(ctx, http.MethodPost, "/projects/"+url.PathEscape(projectID)+"/branches", nil, body, http.StatusCreated, &response); err != nil {
+	if err := c.do(ctx, http.MethodPost, projectPath(projectID, "/branches"), nil, body, http.StatusCreated, &response); err != nil {
 		return NeonBranchResources{}, err
 	}
 	if !validNeonID(response.Branch.ID) || response.Branch.ProjectID != projectID || len(response.Endpoints) != 1 || !validNeonEndpointHost(response.Endpoints[0].ID, response.Endpoints[0].Host) {
@@ -200,15 +239,13 @@ func (c *NeonClient) waitForOperations(ctx context.Context, projectID string, op
 			if status == "failed" || status == "cancelled" || status == "canceled" {
 				return errors.New("neon branch compute operation failed")
 			}
-			select {
-			case <-ctx.Done():
+			if c.wait(ctx, pollInterval) != nil {
 				return errors.New("neon branch compute operation did not finish before timeout")
-			case <-time.After(time.Second):
 			}
 			var response struct {
 				Operation neonOperation `json:"operation"`
 			}
-			path := "/projects/" + url.PathEscape(projectID) + "/operations/" + url.PathEscape(operation.ID)
+			path := projectPath(projectID, "/operations/"+url.PathEscape(operation.ID))
 			if err := c.do(ctx, http.MethodGet, path, nil, nil, http.StatusOK, &response); err != nil {
 				return err
 			}
@@ -226,7 +263,7 @@ func (c *NeonClient) FindBranchByName(ctx context.Context, projectID, name strin
 		Branches []NeonBranch `json:"branches"`
 	}
 	query := url.Values{"search": []string{name}, "limit": []string{"100"}}
-	if err := c.do(ctx, http.MethodGet, "/projects/"+url.PathEscape(projectID)+"/branches", query, nil, http.StatusOK, &response); err != nil {
+	if err := c.do(ctx, http.MethodGet, projectPath(projectID, "/branches"), query, nil, http.StatusOK, &response); err != nil {
 		return NeonBranch{}, false, err
 	}
 	var match *NeonBranch
@@ -260,56 +297,47 @@ func (c *NeonClient) BranchResources(ctx context.Context, projectID, branchID st
 			Type string `json:"type"`
 		} `json:"endpoints"`
 	}
-	path := "/projects/" + url.PathEscape(projectID) + "/branches/" + url.PathEscape(branchID) + "/endpoints"
+	path := branchPath(projectID, branchID, "/endpoints")
 	if err = c.do(ctx, http.MethodGet, path, nil, nil, http.StatusOK, &response); err != nil {
 		return NeonBranchResources{}, err
 	}
-	var endpoint *struct {
-		ID   string `json:"id"`
-		Host string `json:"host"`
-		Type string `json:"type"`
-	}
-	for i := range response.Endpoints {
-		candidate := &response.Endpoints[i]
-		if candidate.Type == "read_write" {
-			if endpoint != nil {
-				return NeonBranchResources{}, errors.New("neon child branch has multiple read-write endpoints")
-			}
-			endpoint = candidate
+	var endpointID, endpointHost string
+	for _, candidate := range response.Endpoints {
+		if candidate.Type != "read_write" {
+			continue
 		}
+		if endpointID != "" {
+			return NeonBranchResources{}, errors.New("neon child branch has multiple read-write endpoints")
+		}
+		endpointID, endpointHost = candidate.ID, candidate.Host
 	}
-	if endpoint == nil || !validNeonEndpointHost(endpoint.ID, endpoint.Host) {
+	if !validNeonEndpointHost(endpointID, endpointHost) {
 		return NeonBranchResources{}, errors.New("neon child branch has no read-write endpoint")
 	}
-	return NeonBranchResources{BranchID: branch.ID, ProjectID: projectID, EndpointID: endpoint.ID, EndpointHost: endpoint.Host, LogicalSize: branch.LogicalSize}, nil
+	return NeonBranchResources{BranchID: branch.ID, ProjectID: projectID, EndpointID: endpointID, EndpointHost: endpointHost, LogicalSize: branch.LogicalSize}, nil
 }
 
 func (c *NeonClient) DeleteBranch(ctx context.Context, projectID, branchID string) error {
 	if !validNeonID(projectID) || !validNeonID(branchID) {
 		return errors.New("invalid Neon project or branch ID")
 	}
-	path := "/projects/" + url.PathEscape(projectID) + "/branches/" + url.PathEscape(branchID)
+	path := branchPath(projectID, branchID, "")
 	var response struct {
 		Branch     NeonBranch      `json:"branch"`
 		Operations []neonOperation `json:"operations"`
 	}
-	deadline := time.Now().Add(time.Minute)
+	deadline := c.now().Add(time.Minute)
 	for {
+		// A branch that does not exist any more is deleted.
 		err := c.do(ctx, http.MethodDelete, path, nil, nil, http.StatusOK, &response)
 		if err == nil {
 			break
 		}
-		var apiErr *neonAPIError
-		if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
-			return nil
-		}
-		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusLocked || !time.Now().Before(deadline) {
+		if neonStatus(err) != http.StatusLocked || !c.now().Before(deadline) {
 			return err
 		}
-		select {
-		case <-ctx.Done():
+		if c.wait(ctx, pollInterval) != nil {
 			return errors.New("waiting for Neon project operation lock before deletion timed out")
-		case <-time.After(time.Second):
 		}
 	}
 	if response.Branch.ID != "" && (response.Branch.ID != branchID || response.Branch.ProjectID != projectID) {
@@ -318,20 +346,14 @@ func (c *NeonClient) DeleteBranch(ctx context.Context, projectID, branchID strin
 	if err := c.waitForOperations(ctx, projectID, response.Operations); err != nil {
 		return err
 	}
-	deadline = time.Now().Add(2 * time.Minute)
-	for time.Now().Before(deadline) {
-		_, err := c.GetBranch(ctx, projectID, branchID)
-		var apiErr *neonAPIError
-		if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
+	for deadline = c.now().Add(2 * time.Minute); c.now().Before(deadline); {
+		if _, err := c.GetBranch(ctx, projectID, branchID); neonStatus(err) == http.StatusNotFound {
 			return nil
-		}
-		if err != nil {
+		} else if err != nil {
 			return err
 		}
-		select {
-		case <-ctx.Done():
+		if c.wait(ctx, pollInterval) != nil {
 			return errors.New("waiting for Neon branch deletion timed out")
-		case <-time.After(time.Second):
 		}
 	}
 	return errors.New("neon branch deletion was not confirmed")
@@ -349,7 +371,7 @@ func (c *NeonClient) ConnectionInfo(ctx context.Context, projectID, branchID, da
 		URI string `json:"uri"`
 	}
 	query := url.Values{"branch_id": []string{branchID}, "database_name": []string{databaseName}, "role_name": []string{roleName}, "pooled": []string{"false"}}
-	if err = c.do(ctx, http.MethodGet, "/projects/"+url.PathEscape(projectID)+"/connection_uri", query, nil, http.StatusOK, &response); err != nil {
+	if err = c.do(ctx, http.MethodGet, projectPath(projectID, "/connection_uri"), query, nil, http.StatusOK, &response); err != nil {
 		return NeonConnection{}, err
 	}
 	if response.URI == "" {
@@ -373,15 +395,14 @@ func (c *NeonClient) do(ctx context.Context, method, path string, query url.Valu
 		u.RawQuery = query.Encode()
 	}
 	var requestBody io.Reader
+	var encodeErr error
 	if body != nil {
-		encoded, err := json.Marshal(body)
-		if err != nil {
-			return errors.New("encode Neon request")
-		}
+		var encoded []byte
+		encoded, encodeErr = json.Marshal(body)
 		requestBody = bytes.NewReader(encoded)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), requestBody)
-	if err != nil {
+	if encodeErr != nil || err != nil {
 		return errors.New("build Neon request")
 	}
 	req.Header.Set("Authorization", "Bearer "+c.apiKey)
@@ -409,102 +430,40 @@ func (c *NeonClient) do(ctx context.Context, method, path string, query url.Valu
 		_ = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&response)
 		return &neonAPIError{Status: resp.StatusCode, Method: method, Code: safeNeonErrorCode(response.Code)}
 	}
-	if out == nil || resp.StatusCode == http.StatusNoContent {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-		return nil
-	}
 	if err = json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(out); err != nil {
 		return errors.New("decode Neon API response")
 	}
 	return nil
 }
 
+var (
+	neonErrorCodePattern    = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	neonIDPattern           = regexp.MustCompile(`^[a-z0-9-]{1,60}$`)
+	neonEndpointHostPattern = regexp.MustCompile(`^[a-z0-9.-]+\.aws\.neon\.tech$`)
+	neonOperationIDPattern  = regexp.MustCompile(`^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$`)
+	roleNamePattern         = regexp.MustCompile(`^[a-z0-9_]{1,63}$`)
+	pgNamePattern           = regexp.MustCompile(`^[A-Za-z0-9_-]{1,63}$`)
+)
+
 func safeNeonErrorCode(code string) string {
-	if len(code) == 0 || len(code) > 64 {
-		return ""
-	}
-	for _, r := range code {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
-			continue
-		}
+	if !neonErrorCodePattern.MatchString(code) {
 		return ""
 	}
 	return code
 }
 
-func validNeonID(value string) bool {
-	if value == "" || len(value) > 60 {
-		return false
-	}
-	for _, r := range value {
-		lowercase := r >= 'a' && r <= 'z'
-		digit := r >= '0' && r <= '9'
-		if !lowercase && !digit && r != '-' {
-			return false
-		}
-	}
-	return true
-}
+func validNeonID(value string) bool { return neonIDPattern.MatchString(value) }
 
 func validNeonEndpointHost(endpointID, host string) bool {
-	if !validNeonID(endpointID) || !strings.HasPrefix(host, endpointID+".") || !strings.HasSuffix(host, ".aws.neon.tech") || strings.Contains(host, "..") {
-		return false
-	}
-	for _, r := range host {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '.' {
-			continue
-		}
-		return false
-	}
-	return true
+	return validNeonID(endpointID) && strings.HasPrefix(host, endpointID+".") && neonEndpointHostPattern.MatchString(host) && !strings.Contains(host, "..")
 }
 
-func validOperationID(value string) bool {
-	if len(value) != 36 {
-		return false
-	}
-	for i, r := range value {
-		if i == 8 || i == 13 || i == 18 || i == 23 {
-			if r != '-' {
-				return false
-			}
-			continue
-		}
-		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F') {
-			continue
-		}
-		return false
-	}
-	return true
-}
+func validOperationID(value string) bool { return neonOperationIDPattern.MatchString(value) }
 
 func validNeonName(value string) bool {
 	return value != "" && len(value) <= 60 && strings.TrimSpace(value) == value
 }
-func validRoleName(value string) bool {
-	if value == "" || len(value) > 63 {
-		return false
-	}
-	for _, r := range value {
-		lowercase := r >= 'a' && r <= 'z'
-		digit := r >= '0' && r <= '9'
-		if !lowercase && !digit && r != '_' {
-			return false
-		}
-	}
-	return true
-}
-func validPGName(value string) bool {
-	if value == "" || len(value) > 63 {
-		return false
-	}
-	for _, r := range value {
-		lowercase := r >= 'a' && r <= 'z'
-		uppercase := r >= 'A' && r <= 'Z'
-		digit := r >= '0' && r <= '9'
-		if !lowercase && !uppercase && !digit && r != '_' && r != '-' {
-			return false
-		}
-	}
-	return true
-}
+
+func validRoleName(value string) bool { return roleNamePattern.MatchString(value) }
+
+func validPGName(value string) bool { return pgNamePattern.MatchString(value) }

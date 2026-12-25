@@ -52,11 +52,7 @@ func NewConfiguredWritableSandbox(ctx context.Context, c WritableSandboxConfig) 
 	if c.NeonAdminRole == "" || len(c.NeonWriterPasswordKey) < 32 {
 		return nil, errors.New("neon sandbox admin role and writer password key are required")
 	}
-	db, err := facade.GetSneatDB(ctx)
-	if err != nil {
-		return nil, err
-	}
-	store, err := dal4ovdb.NewSandboxStore(db)
+	store, err := openStore(ctx, dal4ovdb.NewSandboxStore)
 	if err != nil {
 		return nil, err
 	}

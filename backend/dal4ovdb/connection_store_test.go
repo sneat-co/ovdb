@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -146,7 +147,7 @@ func TestConnectionStoreEnsureConnectionAtomicallyMergesSpaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(connection.SpaceIDs) != 2 || !containsString(connection.SpaceIDs, "space-1") || !containsString(connection.SpaceIDs, "space-2") {
+	if len(connection.SpaceIDs) != 2 || !slices.Contains(connection.SpaceIDs, "space-1") || !slices.Contains(connection.SpaceIDs, "space-2") {
 		t.Fatalf("concurrent Space attachments were lost: %+v", connection.SpaceIDs)
 	}
 	for _, spaceID := range spaces {

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/sneat-co/ovdb/backend/const4ovdb"
@@ -64,6 +65,55 @@ func (r deviceAuthorizationDecisionRequest) Validate() error {
 	return nil
 }
 
+const deviceAuthNotConfigured = "Device authorization is not configured."
+
+// openDeviceAuth returns nil after it has written an OAuth error.
+func openDeviceAuth(w http.ResponseWriter, r *http.Request) deviceAuthService {
+	service, err := newDeviceAuthService(r.Context())
+	if err != nil {
+		writeOAuthError(w, "temporarily_unavailable", deviceAuthNotConfigured, http.StatusServiceUnavailable)
+		return nil
+	}
+	return service
+}
+
+// authenticateDevice returns the user of the device token of a request, or
+// writes an OAuth error.
+func authenticateDevice(w http.ResponseWriter, r *http.Request) (identity deviceauth4ovdb.UserInfoResponse, ok bool) {
+	if !requireDeviceAuthProxy(w, r) {
+		return identity, false
+	}
+	token := bearerToken(r)
+	if token == "" {
+		writeOAuthError(w, "invalid_token", "a bearer token is required", http.StatusUnauthorized)
+		return identity, false
+	}
+	service := openDeviceAuth(w, r)
+	if service == nil {
+		return identity, false
+	}
+	response, err := service.Authenticate(r.Context(), token)
+	switch {
+	case errors.Is(err, deviceauth4ovdb.ErrInvalidToken):
+		writeOAuthError(w, "invalid_token", "the bearer token is expired or revoked", http.StatusUnauthorized)
+	case err != nil:
+		writeOAuthError(w, "temporarily_unavailable", "Token authentication could not be completed.", http.StatusServiceUnavailable)
+	default:
+		return response, true
+	}
+	return identity, false
+}
+
+// authenticateDeviceWithScope also requires a scope of the device token.
+func authenticateDeviceWithScope(w http.ResponseWriter, r *http.Request, scope, insufficientScope string) (deviceauth4ovdb.UserInfoResponse, bool) {
+	identity, ok := authenticateDevice(w, r)
+	if ok && !slices.Contains(strings.Fields(identity.Scope), scope) {
+		writeOAuthError(w, "insufficient_scope", insufficientScope, http.StatusForbidden)
+		return deviceauth4ovdb.UserInfoResponse{}, false
+	}
+	return identity, ok
+}
+
 func httpPostDeviceAuthorizationCode(w http.ResponseWriter, r *http.Request) {
 	if !requireDeviceAuthProxy(w, r) {
 		return
@@ -77,9 +127,8 @@ func httpPostDeviceAuthorizationCode(w http.ResponseWriter, r *http.Request) {
 		writeOAuthError(w, "invalid_request", "client_id is required", http.StatusBadRequest)
 		return
 	}
-	service, err := newDeviceAuthService(r.Context())
-	if err != nil {
-		writeOAuthError(w, "temporarily_unavailable", "Device authorization is not configured.", http.StatusServiceUnavailable)
+	service := openDeviceAuth(w, r)
+	if service == nil {
 		return
 	}
 	device := deviceauth4ovdb.DeviceInfo{
@@ -111,7 +160,7 @@ func httpGetAuthorizedDevices(w http.ResponseWriter, r *http.Request) {
 	}
 	service, err := newDeviceAuthService(ctx)
 	if err != nil {
-		writeDeviceAuthJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Device authorization is not configured."})
+		writeDeviceAuthJSON(w, http.StatusServiceUnavailable, map[string]string{"error": deviceAuthNotConfigured})
 		return
 	}
 	response, err := service.ListAuthorizedDevices(ctx, ctx.User().GetUserID())
@@ -133,7 +182,7 @@ func httpPostRevokeAuthorizedDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	service, err := newDeviceAuthService(ctx)
 	if err != nil {
-		writeDeviceAuthJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Device authorization is not configured."})
+		writeDeviceAuthJSON(w, http.StatusServiceUnavailable, map[string]string{"error": deviceAuthNotConfigured})
 		return
 	}
 	err = service.RevokeAuthorizedDevice(ctx, ctx.User().GetUserID(), request.DeviceID)
@@ -153,7 +202,7 @@ func httpGetDeviceAuthorizationPreview(w http.ResponseWriter, r *http.Request) {
 	}
 	service, err := newDeviceAuthService(r.Context())
 	if err != nil {
-		writeDeviceAuthJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Device authorization is not configured."})
+		writeDeviceAuthJSON(w, http.StatusServiceUnavailable, map[string]string{"error": deviceAuthNotConfigured})
 		return
 	}
 	response, err := service.Preview(r.Context(), r.URL.Query().Get("user_code"))
@@ -182,7 +231,7 @@ func httpPostDeviceAuthorizationDecision(w http.ResponseWriter, r *http.Request)
 	}
 	service, err := newDeviceAuthService(ctx)
 	if err != nil {
-		writeDeviceAuthJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Device authorization is not configured."})
+		writeDeviceAuthJSON(w, http.StatusServiceUnavailable, map[string]string{"error": deviceAuthNotConfigured})
 		return
 	}
 	err = service.Decide(ctx, request.UserCode, ctx.User().GetUserID(), request.Decision)
@@ -217,9 +266,8 @@ func httpPostDeviceAuthorizationToken(w http.ResponseWriter, r *http.Request) {
 		writeOAuthError(w, "invalid_request", "client_id and device_code are required", http.StatusBadRequest)
 		return
 	}
-	service, err := newDeviceAuthService(r.Context())
-	if err != nil {
-		writeOAuthError(w, "temporarily_unavailable", "Device authorization is not configured.", http.StatusServiceUnavailable)
+	service := openDeviceAuth(w, r)
+	if service == nil {
 		return
 	}
 	response, outcome, err := service.Exchange(r.Context(), form.Get("client_id"), form.Get("device_code"))
@@ -248,29 +296,9 @@ func httpPostDeviceAuthorizationToken(w http.ResponseWriter, r *http.Request) {
 }
 
 func httpGetDeviceAuthorizationUserInfo(w http.ResponseWriter, r *http.Request) {
-	if !requireDeviceAuthProxy(w, r) {
-		return
+	if identity, ok := authenticateDevice(w, r); ok {
+		writeDeviceAuthJSON(w, http.StatusOK, identity)
 	}
-	token := bearerToken(r)
-	if token == "" {
-		writeOAuthError(w, "invalid_token", "a bearer token is required", http.StatusUnauthorized)
-		return
-	}
-	service, err := newDeviceAuthService(r.Context())
-	if err != nil {
-		writeOAuthError(w, "temporarily_unavailable", "Device authorization is not configured.", http.StatusServiceUnavailable)
-		return
-	}
-	response, err := service.Authenticate(r.Context(), token)
-	if errors.Is(err, deviceauth4ovdb.ErrInvalidToken) {
-		writeOAuthError(w, "invalid_token", "the bearer token is expired or revoked", http.StatusUnauthorized)
-		return
-	}
-	if err != nil {
-		writeOAuthError(w, "temporarily_unavailable", "Token authentication could not be completed.", http.StatusServiceUnavailable)
-		return
-	}
-	writeDeviceAuthJSON(w, http.StatusOK, response)
 }
 
 func httpPostDeviceAuthorizationRevoke(w http.ResponseWriter, r *http.Request) {
@@ -282,9 +310,8 @@ func httpPostDeviceAuthorizationRevoke(w http.ResponseWriter, r *http.Request) {
 		writeOAuthError(w, "invalid_request", err.Error(), http.StatusBadRequest)
 		return
 	}
-	service, err := newDeviceAuthService(r.Context())
-	if err != nil {
-		writeOAuthError(w, "temporarily_unavailable", "Device authorization is not configured.", http.StatusServiceUnavailable)
+	service := openDeviceAuth(w, r)
+	if service == nil {
 		return
 	}
 	token := form.Get("token")
@@ -324,7 +351,7 @@ func requireDeviceAuthProxy(w http.ResponseWriter, r *http.Request) bool {
 	expected := strings.TrimSpace(os.Getenv(const4ovdb.EnvDeviceAuthProxySecret))
 	provided := r.Header.Get(deviceAuthProxySecretHeader)
 	if expected == "" {
-		writeOAuthError(w, "temporarily_unavailable", "Device authorization is not configured.", http.StatusServiceUnavailable)
+		writeOAuthError(w, "temporarily_unavailable", deviceAuthNotConfigured, http.StatusServiceUnavailable)
 		return false
 	}
 	if len(expected) != len(provided) || subtle.ConstantTimeCompare([]byte(expected), []byte(provided)) != 1 {

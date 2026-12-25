@@ -19,8 +19,5 @@ func (SpaceFacadeCreator) EnsureDemoSpace(ctx context.Context, ownerUserID, requ
 	if err != nil {
 		return "", fmt.Errorf("create OVDB demo Space: %w", err)
 	}
-	if result.Space.ID == "" {
-		return "", fmt.Errorf("create OVDB demo Space returned no Space ID")
-	}
 	return string(result.Space.ID), nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -78,9 +79,9 @@ func markGrantBroken(ctx context.Context, db dal.DB, spaceID coretypes.SpaceID, 
 	if db == nil {
 		return
 	}
-	if len(reason) > maxLastFailureLen {
-		reason = reason[:maxLastFailureLen]
-	}
+	// Firestore refuses a string that is not valid UTF-8, such as one that was cut
+	// within a character.
+	reason = strings.ToValidUTF8(reason[:min(len(reason), maxLastFailureLen)], "")
 	_ = db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		grant := dal4ovdb.NewGitHubGrantEntry(spaceID)
 		if err := tx.Get(ctx, grant.Record); err != nil {
@@ -97,21 +98,17 @@ func markGrantBroken(ctx context.Context, db dal.DB, spaceID coretypes.SpaceID, 
 }
 
 // defaultMinter is a process-wide Minter lazily built from env vars.
-var (
-	defaultMinterOnce sync.Once
-	defaultMinter     *Minter
-	defaultMinterErr  error
-)
+var defaultMinter = sync.OnceValues(newDefaultMinter)
+
+func newDefaultMinter() (*Minter, error) { return NewMinterFromEnv() }
 
 // Provider returns a TokenProvider for the given space using the default
 // Minter configured from the OVDB_GITHUB_APP_ID & OVDB_GITHUB_APP_PRIVATE_KEY
 // environment variables.
 func Provider(spaceID coretypes.SpaceID) (TokenProvider, error) {
-	defaultMinterOnce.Do(func() {
-		defaultMinter, defaultMinterErr = NewMinterFromEnv()
-	})
-	if defaultMinterErr != nil {
-		return nil, defaultMinterErr
+	minter, err := defaultMinter()
+	if err != nil {
+		return nil, err
 	}
-	return defaultMinter.Provider(spaceID), nil
+	return minter.Provider(spaceID), nil
 }

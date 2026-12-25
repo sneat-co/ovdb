@@ -171,46 +171,24 @@ func (v *InstallationVerifier) ResolveSinglePrivateRepository(ctx context.Contex
 	if err != nil {
 		return connection4ovdb.ResolvedRepository{}, err
 	}
+	var installationIDs []int64
+	err = v.eachInstallation(ctx, token, func(id int64) bool {
+		installationIDs = append(installationIDs, id)
+		return true
+	})
+	if err != nil {
+		return connection4ovdb.ResolvedRepository{}, err
+	}
 	var found []connection4ovdb.ResolvedRepository
-	for page := 1; page <= maxInstallationPages; page++ {
-		var payload struct {
-			Installations []struct {
-				ID int64 `json:"id"`
-			} `json:"installations"`
-		}
-		if err := v.getJSON(ctx, fmt.Sprintf("%s/user/installations?per_page=%d&page=%d", v.apiBaseURL, installationsPerPage, page), token, &payload); err != nil {
-			return connection4ovdb.ResolvedRepository{}, err
-		}
-		if len(payload.Installations) == 0 {
-			break
-		}
-		for _, inst := range payload.Installations {
-			for repoPage := 1; repoPage <= maxInstallationPages; repoPage++ {
-				var repos struct {
-					Repositories []struct {
-						ID      int64  `json:"id"`
-						Name    string `json:"name"`
-						Private bool   `json:"private"`
-						Owner   struct {
-							Login string `json:"login"`
-						} `json:"owner"`
-					} `json:"repositories"`
-				}
-				if err := v.getJSON(ctx, fmt.Sprintf("%s/user/installations/%d/repositories?per_page=%d&page=%d", v.apiBaseURL, inst.ID, installationsPerPage, repoPage), token, &repos); err != nil {
-					return connection4ovdb.ResolvedRepository{}, err
-				}
-				for _, repo := range repos.Repositories {
-					if repo.Private {
-						found = append(found, connection4ovdb.ResolvedRepository{InstallationID: inst.ID, RepositoryID: repo.ID, Owner: repo.Owner.Login, Name: repo.Name})
-					}
-				}
-				if len(repos.Repositories) < installationsPerPage {
-					break
-				}
+	for _, id := range installationIDs {
+		err = v.eachRepository(ctx, token, id, func(repo userRepository) bool {
+			if repo.Private {
+				found = append(found, connection4ovdb.ResolvedRepository{InstallationID: id, RepositoryID: repo.ID, Owner: repo.Owner.Login, Name: repo.Name})
 			}
-		}
-		if len(payload.Installations) < installationsPerPage {
-			break
+			return len(found) < 2
+		})
+		if err != nil {
+			return connection4ovdb.ResolvedRepository{}, err
 		}
 	}
 	if len(found) != 1 {
@@ -236,24 +214,12 @@ func (v *InstallationVerifier) exchangeCodeForUserToken(ctx context.Context, cod
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	resp, err := v.httpClient.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("OAuth token-exchange request failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("OAuth token exchange returned HTTP %d", resp.StatusCode)
-	}
-
 	var parsed struct {
-		AccessToken      string `json:"access_token"`
-		TokenType        string `json:"token_type"`
-		Error            string `json:"error"`
-		ErrorDescription string `json:"error_description"`
+		AccessToken string `json:"access_token"`
+		Error       string `json:"error"`
 	}
-	if err = json.Unmarshal(body, &parsed); err != nil {
-		return "", fmt.Errorf("failed to parse OAuth token-exchange response: %w", err)
+	if err = v.do(req, "OAuth token exchange", &parsed); err != nil {
+		return "", err
 	}
 	// GitHub returns HTTP 200 with an {error} body for a bad/expired/reused code.
 	if parsed.Error != "" {
@@ -265,81 +231,96 @@ func (v *InstallationVerifier) exchangeCodeForUserToken(ctx context.Context, cod
 	return parsed.AccessToken, nil
 }
 
-// userHasInstallation reports whether the authenticated user can see installationID
-// among GET /user/installations (paginated).
-func (v *InstallationVerifier) userHasInstallation(ctx context.Context, userToken string, installationID int64) (bool, error) {
-	for page := 1; page <= maxInstallationPages; page++ {
-		endpoint := fmt.Sprintf("%s/user/installations?per_page=%d&page=%d", v.apiBaseURL, installationsPerPage, page)
-		var parsed struct {
-			TotalCount    int `json:"total_count"`
-			Installations []struct {
-				ID int64 `json:"id"`
-			} `json:"installations"`
-		}
-		if err := v.getJSON(ctx, endpoint, userToken, &parsed); err != nil {
-			return false, err
-		}
-		for _, inst := range parsed.Installations {
-			if inst.ID == installationID {
-				return true, nil
-			}
-		}
-		if len(parsed.Installations) < installationsPerPage {
-			break // last page
-		}
-	}
-	return false, nil
+// userHasInstallation reports whether the authenticated user can see installationID.
+func (v *InstallationVerifier) userHasInstallation(ctx context.Context, userToken string, installationID int64) (has bool, err error) {
+	err = v.eachInstallation(ctx, userToken, func(id int64) bool {
+		has = id == installationID
+		return !has
+	})
+	return has, err
 }
 
 // installationHasRepo reports whether repo ("owner/name", case-insensitive) is among
 // the repositories the user can access through installationID.
-func (v *InstallationVerifier) installationHasRepo(ctx context.Context, userToken string, installationID int64, repo string) (bool, error) {
-	want := strings.ToLower(strings.TrimSpace(repo))
-	for page := 1; page <= maxInstallationPages; page++ {
-		endpoint := fmt.Sprintf("%s/user/installations/%d/repositories?per_page=%d&page=%d",
-			v.apiBaseURL, installationID, installationsPerPage, page)
-		var parsed struct {
-			TotalCount   int `json:"total_count"`
-			Repositories []struct {
-				FullName string `json:"full_name"`
-			} `json:"repositories"`
-		}
-		if err := v.getJSON(ctx, endpoint, userToken, &parsed); err != nil {
-			return false, err
-		}
-		for _, r := range parsed.Repositories {
-			if strings.ToLower(r.FullName) == want {
-				return true, nil
-			}
-		}
-		if len(parsed.Repositories) < installationsPerPage {
-			break
-		}
-	}
-	return false, nil
+func (v *InstallationVerifier) installationHasRepo(ctx context.Context, userToken string, installationID int64, repo string) (has bool, err error) {
+	want := strings.TrimSpace(repo)
+	err = v.eachRepository(ctx, userToken, installationID, func(r userRepository) bool {
+		has = strings.EqualFold(r.FullName, want)
+		return !has
+	})
+	return has, err
 }
 
-// getJSON performs an authenticated GET as the user and decodes the JSON body.
-func (v *InstallationVerifier) getJSON(ctx context.Context, endpoint, userToken string, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return fmt.Errorf("failed to build request for %s: %w", endpoint, err)
+// eachInstallation calls yield with the installations that the user can see,
+// until it returns false.
+func (v *InstallationVerifier) eachInstallation(ctx context.Context, userToken string, yield func(id int64) bool) error {
+	type installation struct {
+		ID int64 `json:"id"`
 	}
-	req.Header.Set("Authorization", "Bearer "+userToken)
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	return eachUserItem(ctx, v, userToken, "/user/installations", "installations", func(i installation) bool { return yield(i.ID) })
+}
 
+type userRepository struct {
+	ID       int64  `json:"id"`
+	Name     string `json:"name"`
+	FullName string `json:"full_name"`
+	Private  bool   `json:"private"`
+	Owner    struct {
+		Login string `json:"login"`
+	} `json:"owner"`
+}
+
+// eachRepository calls yield with the repositories that the user can access
+// through the installation, until it returns false.
+func (v *InstallationVerifier) eachRepository(ctx context.Context, userToken string, installationID int64, yield func(userRepository) bool) error {
+	return eachUserItem(ctx, v, userToken, fmt.Sprintf("/user/installations/%d/repositories", installationID), "repositories", yield)
+}
+
+// eachUserItem calls yield with every item of a paginated list, which GitHub
+// returns under the given key, until it returns false.
+func eachUserItem[T any](ctx context.Context, v *InstallationVerifier, userToken, path, key string, yield func(T) bool) error {
+	for page := 1; page <= maxInstallationPages; page++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s%s?per_page=%d&page=%d", v.apiBaseURL, path, installationsPerPage, page), nil)
+		if err != nil {
+			return fmt.Errorf("failed to build request for %s: %w", path, err)
+		}
+		req.Header.Set("Authorization", "Bearer "+userToken)
+		req.Header.Set("Accept", "application/vnd.github+json")
+		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+		var parsed map[string]json.RawMessage
+		if err = v.do(req, "user-installations lookup", &parsed); err != nil {
+			return err
+		}
+		var items []T
+		if list, ok := parsed[key]; ok {
+			if err = json.Unmarshal(list, &items); err != nil {
+				return fmt.Errorf("failed to parse GitHub response: %w", err)
+			}
+		}
+		for _, item := range items {
+			if !yield(item) {
+				return nil
+			}
+		}
+		if len(items) < installationsPerPage {
+			return nil // last page
+		}
+	}
+	return nil
+}
+
+// do sends the request and decodes the JSON body of a successful response.
+func (v *InstallationVerifier) do(req *http.Request, what string, out any) error {
 	resp, err := v.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("request to %s failed: %w", endpoint, err)
+		return fmt.Errorf("%s request failed: %w", what, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("GitHub returned HTTP %d for user-installations lookup", resp.StatusCode)
+		return fmt.Errorf("GitHub returned HTTP %d for %s", resp.StatusCode, what)
 	}
-	if err = json.Unmarshal(body, out); err != nil {
-		return fmt.Errorf("failed to parse GitHub response: %w", err)
+	if err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out); err != nil {
+		return fmt.Errorf("failed to parse GitHub response for %s: %w", what, err)
 	}
 	return nil
 }

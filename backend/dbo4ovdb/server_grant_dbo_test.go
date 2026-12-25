@@ -72,6 +72,7 @@ func TestValidateOvdbHostURL(t *testing.T) {
 	invalid := []string{
 		"",
 		"   ",
+		"http://[::1", // does not parse
 		"ftp://example.com",
 		"javascript:alert(1)",
 		"//example.com",                // no scheme

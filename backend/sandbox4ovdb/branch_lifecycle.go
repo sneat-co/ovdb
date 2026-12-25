@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
+	"slices"
 	"time"
 )
 
@@ -65,6 +67,7 @@ type BranchService struct {
 	projectID, sourceBranchID string
 	policy                    Policy
 	now                       func() time.Time
+	wait                      waitFunc
 }
 
 func NewBranchService(c BranchServiceConfig) (*BranchService, error) {
@@ -83,7 +86,7 @@ func NewBranchService(c BranchServiceConfig) (*BranchService, error) {
 	if c.Now == nil {
 		c.Now = time.Now
 	}
-	return &BranchService{store: c.Store, provider: c.Provider, bootstrap: c.Bootstrap, query: c.Query, ids: c.IDs, projectID: c.SourceProjectID, sourceBranchID: c.SourceBranchID, policy: c.Policy, now: c.Now}, nil
+	return &BranchService{store: c.Store, provider: c.Provider, bootstrap: c.Bootstrap, query: c.Query, ids: c.IDs, projectID: c.SourceProjectID, sourceBranchID: c.SourceBranchID, policy: c.Policy, now: c.Now, wait: wait}, nil
 }
 
 func (s *BranchService) Create(ctx context.Context, ownerID, spaceID, requestID string) (Sandbox, error) {
@@ -225,10 +228,8 @@ func (s *BranchService) waitReady(ctx context.Context, branchID string) (NeonBra
 		if !s.now().Before(deadline) {
 			return NeonBranch{}, errors.New("neon child branch did not become ready before timeout")
 		}
-		select {
-		case <-ctx.Done():
-			return NeonBranch{}, ctx.Err()
-		case <-time.After(time.Second):
+		if err = s.wait(ctx, pollInterval); err != nil {
+			return NeonBranch{}, err
 		}
 	}
 }
@@ -325,7 +326,7 @@ func (s *BranchService) deleteOwnedBranch(ctx context.Context, sandbox Sandbox) 
 	if sandbox.BranchID != "" {
 		branch, err := s.provider.GetBranch(ctx, s.projectID, sandbox.BranchID)
 		if err != nil {
-			if neonBranchIsAbsent(err) {
+			if neonStatus(err) == http.StatusNotFound {
 				return nil
 			}
 			return errors.New("confirm private Neon branch by ID before deletion")
@@ -345,15 +346,10 @@ func (s *BranchService) deleteOwnedBranch(ctx context.Context, sandbox Sandbox) 
 		}
 		return nil
 	}
-	if branch.ProjectID != s.projectID || branch.Name != sandbox.BranchName || !validNeonID(branch.ID) || (sandbox.BranchID != "" && branch.ID != sandbox.BranchID) {
+	if branch.ProjectID != s.projectID || branch.Name != sandbox.BranchName || !validNeonID(branch.ID) {
 		return errors.New("refusing to delete a Neon branch not owned by this sandbox")
 	}
 	return s.provider.DeleteBranch(ctx, s.projectID, branch.ID)
-}
-
-func neonBranchIsAbsent(err error) bool {
-	var apiErr *neonAPIError
-	return errors.As(err, &apiErr) && apiErr.Status == 404
 }
 
 func (s *BranchService) SweepExpired(ctx context.Context, limit int) error {
@@ -399,14 +395,7 @@ func (s *BranchService) publicMetadata(sandbox Sandbox) Sandbox {
 	return sandbox
 }
 
-func containsSampleDatabase(value string) bool {
-	for _, db := range SampleDatabaseIDs {
-		if value == db {
-			return true
-		}
-	}
-	return false
-}
+func containsSampleDatabase(value string) bool { return slices.Contains(SampleDatabaseIDs, value) }
 
 func growthLimit(sampleBytes int64, percent int) (int64, error) {
 	if sampleBytes <= 0 || percent < 0 || percent > 100 {

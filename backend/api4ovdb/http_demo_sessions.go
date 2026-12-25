@@ -116,33 +116,7 @@ func httpPostEndDemoSession(w http.ResponseWriter, r *http.Request) {
 }
 
 func authenticateDemoSessionRequest(w http.ResponseWriter, r *http.Request) (deviceauth4ovdb.UserInfoResponse, bool) {
-	if !requireDeviceAuthProxy(w, r) {
-		return deviceauth4ovdb.UserInfoResponse{}, false
-	}
-	token := bearerToken(r)
-	if token == "" {
-		writeOAuthError(w, "invalid_token", "a bearer token is required", http.StatusUnauthorized)
-		return deviceauth4ovdb.UserInfoResponse{}, false
-	}
-	service, err := newDeviceAuthService(r.Context())
-	if err != nil {
-		writeOAuthError(w, "temporarily_unavailable", "Device authorization is not configured.", http.StatusServiceUnavailable)
-		return deviceauth4ovdb.UserInfoResponse{}, false
-	}
-	identity, err := service.Authenticate(r.Context(), token)
-	if errors.Is(err, deviceauth4ovdb.ErrInvalidToken) {
-		writeOAuthError(w, "invalid_token", "the bearer token is expired or revoked", http.StatusUnauthorized)
-		return deviceauth4ovdb.UserInfoResponse{}, false
-	}
-	if err != nil {
-		writeOAuthError(w, "temporarily_unavailable", "Token authentication could not be completed.", http.StatusServiceUnavailable)
-		return deviceauth4ovdb.UserInfoResponse{}, false
-	}
-	if !hasDeviceAuthScope(identity.Scope, deviceauth4ovdb.ScopeDemoWrite) {
-		writeOAuthError(w, "insufficient_scope", "Demo sessions require demo:write. Run ovdb cloud login again.", http.StatusForbidden)
-		return deviceauth4ovdb.UserInfoResponse{}, false
-	}
-	return identity, true
+	return authenticateDeviceWithScope(w, r, deviceauth4ovdb.ScopeDemoWrite, "Demo sessions require demo:write. Run ovdb cloud login again.")
 }
 
 func validDemoRequest(request facade4ovdb.DemoSessionRequest) bool {

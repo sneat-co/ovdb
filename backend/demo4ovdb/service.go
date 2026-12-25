@@ -202,7 +202,7 @@ func (s *Service) End(ctx context.Context, owner, id string) error {
 	if err != nil {
 		return err
 	}
-	return s.cleanup(ctx, session, true)
+	return s.cleanup(ctx, session)
 }
 
 // SweepExpired is host-scheduled, never a Cloud Run background loop. Pending
@@ -237,56 +237,59 @@ func (s *Service) SweepExpired(ctx context.Context) error {
 			}
 			continue
 		}
-		if cleanupErr := s.cleanup(ctx, session, true); cleanupErr != nil {
+		if cleanupErr := s.cleanup(ctx, session); cleanupErr != nil {
 			failures = append(failures, cleanupErr)
 		}
 	}
 	return errors.Join(failures...)
 }
+
+// abandon releases a failed reservation, even when the caller has gone.
 func (s *Service) abandon(ctx context.Context, session Session, cause error) {
+	ctx, cancel := cleanupContext(ctx)
+	defer cancel()
 	latest, err := s.store.LoadPending(ctx, session.OwnerUserID, session.ID)
 	if err != nil {
 		return // Leave the durable reservation fail-closed for expiry recovery.
 	}
-	if err = s.cleanup(ctx, latest, true); err != nil {
+	if err = s.cleanup(ctx, latest); err != nil {
 		_ = s.store.RecordCleanupFailure(ctx, latest.OwnerUserID, latest.ID, errors.Join(cause, err))
 	}
 }
-func (s *Service) cleanup(ctx context.Context, session Session, complete bool) error {
-	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupLimit)
-	defer cancel()
-	edgeErr := s.edge.Delete(cleanupCtx, session.ID)
-	tunnelErr := s.tunnels.Delete(cleanupCtx, session)
-	if edgeErr != nil || tunnelErr != nil {
-		failure := errors.Join(
-			wrapCleanupError("delete demo edge session", edgeErr),
-			wrapCleanupError("delete demo tunnel", tunnelErr),
-		)
-		_ = s.store.RecordCleanupFailure(cleanupCtx, session.OwnerUserID, session.ID, failure)
-		return failure
-	}
-	if complete {
-		if err := s.store.CompleteCleanup(cleanupCtx, session.OwnerUserID, session.ID); err != nil {
-			return fmt.Errorf("complete demo cleanup: %w", err)
-		}
-	}
-	return nil
+
+func cleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), cleanupLimit)
 }
-func (s *Service) cleanupReplacement(ctx context.Context, operationID string, previous Session) {
-	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupLimit)
+
+func (s *Service) cleanup(ctx context.Context, session Session) error {
+	ctx, cancel := cleanupContext(ctx)
 	defer cancel()
-	edgeErr := s.edge.Delete(cleanupCtx, previous.ID)
-	tunnelErr := s.tunnels.Delete(cleanupCtx, previous)
-	if edgeErr != nil || tunnelErr != nil {
-		_ = s.store.RecordCleanupFailure(cleanupCtx, previous.OwnerUserID, operationID, errors.Join(
-			wrapCleanupError("delete demo edge session", edgeErr),
-			wrapCleanupError("delete demo tunnel", tunnelErr),
-		))
-		return
+	if err := s.deleteResources(ctx, session); err != nil {
+		_ = s.store.RecordCleanupFailure(ctx, session.OwnerUserID, session.ID, err)
+		return err
 	}
-	if err := s.store.CompleteReplacementCleanup(cleanupCtx, previous.OwnerUserID, operationID, previous.ID); err != nil {
-		_ = s.store.RecordCleanupFailure(cleanupCtx, previous.OwnerUserID, operationID, err)
+	return wrapCleanupError("complete demo cleanup", s.store.CompleteCleanup(ctx, session.OwnerUserID, session.ID))
+}
+
+func (s *Service) cleanupReplacement(ctx context.Context, operationID string, previous Session) {
+	ctx, cancel := cleanupContext(ctx)
+	defer cancel()
+	err := s.deleteResources(ctx, previous)
+	if err == nil {
+		err = s.store.CompleteReplacementCleanup(ctx, previous.OwnerUserID, operationID, previous.ID)
 	}
+	if err != nil {
+		_ = s.store.RecordCleanupFailure(ctx, previous.OwnerUserID, operationID, err)
+	}
+}
+
+// deleteResources removes the edge session and the tunnel, each even when the
+// other one cannot be removed.
+func (s *Service) deleteResources(ctx context.Context, session Session) error {
+	return errors.Join(
+		wrapCleanupError("delete demo edge session", s.edge.Delete(ctx, session.ID)),
+		wrapCleanupError("delete demo tunnel", s.tunnels.Delete(ctx, session)),
+	)
 }
 
 func wrapCleanupError(action string, err error) error {

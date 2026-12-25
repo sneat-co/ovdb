@@ -29,6 +29,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/sneat-co/ovdb/backend/const4ovdb"
+	"github.com/sneat-co/ovdb/backend/internal/githubapi"
 )
 
 // TokenProvider supplies a GitHub token per request/refresh. It intentionally
@@ -40,7 +41,7 @@ type TokenProvider interface {
 
 const (
 	// DefaultGitHubAPIBaseURL is the GitHub REST API root.
-	DefaultGitHubAPIBaseURL = "https://api.github.com"
+	DefaultGitHubAPIBaseURL = githubapi.DefaultBaseURL
 
 	// appJWTLifetime keeps the app JWT under GitHub's 10-minute maximum.
 	appJWTLifetime = 9 * time.Minute
@@ -282,13 +283,10 @@ func (m *Minter) InstallationTokenForPermissions(ctx context.Context, installati
 		return "", err
 	}
 
-	body, err := json.Marshal(installationTokenRequest{
+	body, _ := json.Marshal(installationTokenRequest{ // strings are always encoded
 		Repositories: []string{name},
-		Permissions:  clonePermissions(permissions),
+		Permissions:  permissions,
 	})
-	if err != nil {
-		return "", fmt.Errorf("failed to marshal installation token request: %w", err)
-	}
 
 	url := fmt.Sprintf("%s/app/installations/%d/access_tokens", m.apiBaseURL, installationID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
@@ -369,12 +367,4 @@ func validateAndFingerprintPermissions(permissions InstallationPermissions) (str
 		fingerprint.WriteByte(';')
 	}
 	return fingerprint.String(), nil
-}
-
-func clonePermissions(permissions InstallationPermissions) map[string]string {
-	cloned := make(map[string]string, len(permissions))
-	for name, level := range permissions {
-		cloned[name] = level
-	}
-	return cloned
 }

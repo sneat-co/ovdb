@@ -43,6 +43,10 @@ func (p *GitHubProvider) RefreshOnboarding(ctx context.Context, request StatusRe
 	if err := request.validate(); err != nil {
 		return StatusResult{}, err
 	}
+	profile, err := SneatProfile(request.DefaultBranch, ValidationActionSHA, request.InGitDBCLIVersion)
+	if err != nil {
+		return StatusResult{}, err
+	}
 	client, err := p.installationClient(ctx, request.InstallationID, request.Owner+"/"+request.Repository, token4ovdb.OnboardingStatusPermissions)
 	if err != nil {
 		return StatusResult{}, err
@@ -67,10 +71,6 @@ func (p *GitHubProvider) RefreshOnboarding(ctx context.Context, request StatusRe
 		return StatusResult{}, err
 	}
 	if pullRequest == nil {
-		profile, profileErr := SneatProfile(request.DefaultBranch, ValidationActionSHA, request.InGitDBCLIVersion)
-		if profileErr != nil {
-			return StatusResult{}, profileErr
-		}
 		missing, missingErr := findMissingManagedFiles(ctx, client, request.Owner, request.Repository, repository.BaseHeadSHA, profile)
 		if missingErr != nil {
 			return StatusResult{}, missingErr
@@ -79,22 +79,7 @@ func (p *GitHubProvider) RefreshOnboarding(ctx context.Context, request StatusRe
 			return result, nil
 		}
 		result.ProfilePreexisting = true
-		result.CheckedHeadSHA = repository.BaseHeadSHA
-		result.CheckConclusion, result.State, err = observeValidationCheck(ctx, client, request.Owner, request.Repository, repository.BaseHeadSHA, true)
-		if err != nil {
-			return result, err
-		}
-		currentDefaultHead, headErr := readBranchHead(ctx, client, request.Owner, request.Repository, request.DefaultBranch)
-		if headErr != nil {
-			return StatusResult{}, headErr
-		}
-		if currentDefaultHead != repository.BaseHeadSHA {
-			result.DefaultHeadSHA = currentDefaultHead
-			result.CheckedHeadSHA = ""
-			result.CheckConclusion = ""
-			result.State = connection4ovdb.OnboardingValidating
-		}
-		return result, nil
+		return observeDefaultHead(ctx, client, request, result)
 	}
 	if pullRequest.GetBase().GetRef() != request.DefaultBranch || pullRequest.GetHead().GetRef() != request.Branch {
 		return StatusResult{}, errors.New("onboarding pull request targets an unexpected branch")
@@ -109,7 +94,7 @@ func (p *GitHubProvider) RefreshOnboarding(ctx context.Context, request StatusRe
 	if request.ExpectedPRHeadSHA != "" && headSHA != request.ExpectedPRHeadSHA {
 		return StatusResult{}, ErrPullRequestHeadMoved
 	}
-	if err := verifyOnboardingPullRequestFiles(ctx, client, request, pullRequest.GetNumber(), headSHA); err != nil {
+	if err := verifyOnboardingPullRequestFiles(ctx, client, request, profile, pullRequest.GetNumber(), headSHA); err != nil {
 		return StatusResult{}, err
 	}
 	result.PRNumber = pullRequest.GetNumber()
@@ -121,25 +106,10 @@ func (p *GitHubProvider) RefreshOnboarding(ctx context.Context, request StatusRe
 		if result.MergeCommitSHA == "" {
 			return StatusResult{}, errors.New("merged onboarding pull request has no merge commit SHA")
 		}
-		if err := verifyManagedProfile(ctx, client, request, repository.BaseHeadSHA); err != nil {
+		if err := verifyManagedProfile(ctx, client, request, profile, repository.BaseHeadSHA); err != nil {
 			return StatusResult{}, fmt.Errorf("verify merged onboarding profile: %w", err)
 		}
-		result.CheckedHeadSHA = repository.BaseHeadSHA
-		result.CheckConclusion, result.State, err = observeValidationCheck(ctx, client, request.Owner, request.Repository, repository.BaseHeadSHA, true)
-		if err != nil {
-			return result, err
-		}
-		currentDefaultHead, headErr := readBranchHead(ctx, client, request.Owner, request.Repository, request.DefaultBranch)
-		if headErr != nil {
-			return StatusResult{}, headErr
-		}
-		if currentDefaultHead != repository.BaseHeadSHA {
-			result.DefaultHeadSHA = currentDefaultHead
-			result.CheckedHeadSHA = ""
-			result.CheckConclusion = ""
-			result.State = connection4ovdb.OnboardingValidating
-		}
-		return result, err
+		return observeDefaultHead(ctx, client, request, result)
 	}
 	if pullRequest.GetState() == "closed" {
 		result.State = connection4ovdb.OnboardingClosedUnmerged
@@ -157,7 +127,29 @@ func (p *GitHubProvider) RefreshOnboarding(ctx context.Context, request StatusRe
 	if currentPullRequest.GetHead().GetSHA() != headSHA {
 		return StatusResult{}, ErrPullRequestHeadMoved
 	}
-	return result, err
+	return result, nil
+}
+
+// observeDefaultHead completes the result with the check of the default branch
+// head, unless the branch has moved in the meantime.
+func observeDefaultHead(ctx context.Context, client *github.Client, request StatusRequest, result StatusResult) (StatusResult, error) {
+	var err error
+	result.CheckedHeadSHA = result.DefaultHeadSHA
+	result.CheckConclusion, result.State, err = observeValidationCheck(ctx, client, request.Owner, request.Repository, result.DefaultHeadSHA, true)
+	if err != nil {
+		return result, err
+	}
+	currentHead, err := readBranchHead(ctx, client, request.Owner, request.Repository, request.DefaultBranch)
+	if err != nil {
+		return StatusResult{}, err
+	}
+	if currentHead != result.DefaultHeadSHA {
+		result.DefaultHeadSHA = currentHead
+		result.CheckedHeadSHA = ""
+		result.CheckConclusion = ""
+		result.State = connection4ovdb.OnboardingValidating
+	}
+	return result, nil
 }
 
 func readBranchHead(ctx context.Context, client *github.Client, owner, repository, branch string) (string, error) {
@@ -192,40 +184,25 @@ func (r StatusRequest) validate() error {
 }
 
 func findOnboardingPullRequest(ctx context.Context, client *github.Client, request StatusRequest) (*github.PullRequest, error) {
-	if request.PRNumber > 0 {
-		pullRequest, _, err := client.PullRequests.Get(ctx, request.Owner, request.Repository, request.PRNumber)
-		if err != nil {
-			return nil, fmt.Errorf("read onboarding pull request: %w", err)
+	number := request.PRNumber
+	if number == 0 {
+		listed, err := findBranchPullRequest(ctx, client, request.Owner, request.Repository, request.Branch, request.DefaultBranch)
+		if listed == nil || err != nil {
+			return nil, err
 		}
-		return pullRequest, nil
+		number = listed.GetNumber()
 	}
-	pullRequests, _, err := client.PullRequests.List(ctx, request.Owner, request.Repository, &github.PullRequestListOptions{
-		State: "all", Head: request.Owner + ":" + request.Branch, Base: request.DefaultBranch,
-		ListOptions: github.ListOptions{PerPage: 10},
-	})
+	// Only a pull request that is read by its number tells whether it is merged.
+	pullRequest, _, err := client.PullRequests.Get(ctx, request.Owner, request.Repository, number)
 	if err != nil {
-		return nil, fmt.Errorf("find onboarding pull request: %w", err)
+		return nil, fmt.Errorf("read onboarding pull request: %w", err)
 	}
-	if len(pullRequests) == 0 {
-		return nil, nil
-	}
-	if len(pullRequests) != 1 {
-		return nil, errors.New("multiple pull requests use the deterministic onboarding branch")
-	}
-	return pullRequests[0], nil
+	return pullRequest, nil
 }
 
-func verifyOnboardingPullRequestFiles(ctx context.Context, client *github.Client, request StatusRequest, pullRequestNumber int, headSHA string) error {
-	if err := verifyManagedProfile(ctx, client, request, headSHA); err != nil {
+func verifyOnboardingPullRequestFiles(ctx context.Context, client *github.Client, request StatusRequest, profile []ManagedFile, pullRequestNumber int, headSHA string) error {
+	if err := verifyManagedProfile(ctx, client, request, profile, headSHA); err != nil {
 		return err
-	}
-	profile, err := SneatProfile(request.DefaultBranch, ValidationActionSHA, request.InGitDBCLIVersion)
-	if err != nil {
-		return err
-	}
-	managedPaths := make(map[string]struct{}, len(profile))
-	for _, file := range profile {
-		managedPaths[file.Path] = struct{}{}
 	}
 	page := 1
 	changedCount := 0
@@ -234,13 +211,11 @@ func verifyOnboardingPullRequestFiles(ctx context.Context, client *github.Client
 		if listErr != nil {
 			return fmt.Errorf("list onboarding pull-request files: %w", listErr)
 		}
-		for _, file := range files {
-			changedCount++
-			if _, ok := managedPaths[file.GetFilename()]; !ok {
-				return fmt.Errorf("onboarding pull request changes unexpected path %q", file.GetFilename())
-			}
+		changedCount += len(files)
+		if path, unexpected := unmanagedFile(files, profile); unexpected {
+			return fmt.Errorf("onboarding pull request changes unexpected path %q", path)
 		}
-		if response == nil || response.NextPage == 0 {
+		if response.NextPage == 0 {
 			break
 		}
 		page = response.NextPage
@@ -251,11 +226,7 @@ func verifyOnboardingPullRequestFiles(ctx context.Context, client *github.Client
 	return nil
 }
 
-func verifyManagedProfile(ctx context.Context, client *github.Client, request StatusRequest, ref string) error {
-	profile, err := SneatProfile(request.DefaultBranch, ValidationActionSHA, request.InGitDBCLIVersion)
-	if err != nil {
-		return err
-	}
+func verifyManagedProfile(ctx context.Context, client *github.Client, request StatusRequest, profile []ManagedFile, ref string) error {
 	missing, err := findMissingManagedFiles(ctx, client, request.Owner, request.Repository, ref, profile)
 	if err != nil {
 		return err
@@ -276,7 +247,7 @@ func observeValidationCheck(ctx context.Context, client *github.Client, owner, r
 	if err != nil {
 		return "", connection4ovdb.OnboardingValidating, fmt.Errorf("read validation check for exact head %s: %w", headSHA, err)
 	}
-	if results == nil || len(results.CheckRuns) == 0 || results.CheckRuns[0].GetStatus() != "completed" {
+	if len(results.CheckRuns) == 0 || results.CheckRuns[0].GetStatus() != "completed" {
 		return "", connection4ovdb.OnboardingValidating, nil
 	}
 	conclusion := connection4ovdb.CheckConclusion(results.CheckRuns[0].GetConclusion())

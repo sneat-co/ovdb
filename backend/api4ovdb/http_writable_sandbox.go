@@ -29,13 +29,12 @@ func httpPostWritableSandbox(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		RequestID string `json:"requestId"`
 	}
-	if err := decodeSandboxJSON(w, r, &req); err != nil || !safeDemoID(req.RequestID) {
+	if err := sandboxDecoder(w, r).Decode(&req); err != nil || !safeDemoID(req.RequestID) {
 		writeOAuthError(w, "invalid_request", "requestId is required.", http.StatusBadRequest)
 		return
 	}
-	controller, err := configuredWritableSandbox(ctx)
-	if err != nil {
-		writeOAuthError(w, "temporarily_unavailable", "Writable demo sandboxes are unavailable.", http.StatusServiceUnavailable)
+	controller := configuredWritableSandbox(ctx, w)
+	if controller == nil {
 		return
 	}
 	info, err := controller.Create(ctx, owner, req.RequestID)
@@ -51,9 +50,8 @@ func httpGetWritableSandbox(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	controller, err := configuredWritableSandbox(ctx)
-	if err != nil {
-		writeOAuthError(w, "temporarily_unavailable", "Writable demo sandboxes are unavailable.", http.StatusServiceUnavailable)
+	controller := configuredWritableSandbox(ctx, w)
+	if controller == nil {
 		return
 	}
 	info, err := controller.Get(ctx, owner)
@@ -69,12 +67,11 @@ func httpDeleteWritableSandbox(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	controller, err := configuredWritableSandbox(ctx)
-	if err != nil {
-		writeOAuthError(w, "temporarily_unavailable", "Writable demo sandboxes are unavailable.", http.StatusServiceUnavailable)
+	controller := configuredWritableSandbox(ctx, w)
+	if controller == nil {
 		return
 	}
-	if err = controller.Delete(ctx, owner); err != nil {
+	if err := controller.Delete(ctx, owner); err != nil {
 		writeSandboxServiceError(w, err)
 		return
 	}
@@ -91,13 +88,9 @@ func httpPostWritableSandboxQuery(w http.ResponseWriter, r *http.Request) {
 		SQL      string `json:"sql"`
 		Args     []any  `json:"args"`
 	}
-	decoder, err := sandboxDecoder(w, r)
-	if err != nil {
-		writeOAuthError(w, "invalid_request", "A valid SQL request is required.", http.StatusBadRequest)
-		return
-	}
+	decoder := sandboxDecoder(w, r)
 	decoder.UseNumber()
-	if err = decoder.Decode(&req); err != nil || req.Database == "" || strings.TrimSpace(req.SQL) == "" || len(req.Args) > 100 {
+	if err := decoder.Decode(&req); err != nil || req.Database == "" || strings.TrimSpace(req.SQL) == "" || len(req.Args) > 100 {
 		writeOAuthError(w, "invalid_request", "A valid database, SQL statement, and up to 100 arguments are required.", http.StatusBadRequest)
 		return
 	}
@@ -113,9 +106,8 @@ func httpPostWritableSandboxQuery(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	controller, err := configuredWritableSandbox(ctx)
-	if err != nil {
-		writeOAuthError(w, "temporarily_unavailable", "Writable demo sandboxes are unavailable.", http.StatusServiceUnavailable)
+	controller := configuredWritableSandbox(ctx, w)
+	if controller == nil {
 		return
 	}
 	result, err := controller.Execute(ctx, owner, req.Database, req.SQL, args)
@@ -148,65 +140,49 @@ func authenticateWritableSandbox(w http.ResponseWriter, r *http.Request) (ctx co
 }
 
 func writableSandboxVerificationOptions(method string) verify.RequestOptions {
-	switch method {
-	case http.MethodPost:
-		return verify.Request(
-			verify.AuthenticationRequired(true),
-			verify.MinimumContentLength(verify.MinJSONRequestSize),
-			verify.MaximumContentLength(int64(maxWritableSandboxRequestBytes)),
-		)
-	case http.MethodGet, http.MethodDelete:
-		return verify.NoContentAuthRequired
-	default:
+	if method != http.MethodPost {
 		return verify.NoContentAuthRequired
 	}
+	return verify.Request(
+		verify.AuthenticationRequired(true),
+		verify.MinimumContentLength(verify.MinJSONRequestSize),
+		verify.MaximumContentLength(int64(maxWritableSandboxRequestBytes)),
+	)
 }
 
 // hasAnonymousFirebaseProvider reads the verified Firebase auth.Token without
 // coupling this module to the Firebase SDK. The host adapter stores that token
 // in sneatauth.Token.Original after Firebase verification.
 func hasAnonymousFirebaseProvider(original any) bool {
-	v := reflect.ValueOf(original)
-	for v.IsValid() && (v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface) {
-		if v.IsNil() {
-			return false
-		}
+	provider := structField(structField(reflect.ValueOf(original), "Firebase"), "SignInProvider")
+	return provider.Kind() == reflect.String && provider.String() == "anonymous"
+}
+
+// structField returns a field of a struct or of what a pointer or an interface
+// refers to. It is the zero Value if there is no such field.
+func structField(v reflect.Value, name string) reflect.Value {
+	for v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface {
 		v = v.Elem()
 	}
-	if !v.IsValid() || v.Kind() != reflect.Struct {
-		return false
+	if v.Kind() != reflect.Struct {
+		return reflect.Value{}
 	}
-	firebase := v.FieldByName("Firebase")
-	if !firebase.IsValid() {
-		return false
-	}
-	for firebase.Kind() == reflect.Pointer || firebase.Kind() == reflect.Interface {
-		if firebase.IsNil() {
-			return false
-		}
-		firebase = firebase.Elem()
-	}
-	if firebase.Kind() != reflect.Struct {
-		return false
-	}
-	provider := firebase.FieldByName("SignInProvider")
-	return provider.IsValid() && provider.Kind() == reflect.String && provider.String() == "anonymous"
+	return v.FieldByName(name)
 }
 
-func configuredWritableSandbox(ctx context.Context) (facade4ovdb.WritableSandbox, error) {
-	return newWritableSandbox(ctx)
-}
-
-func sandboxDecoder(w http.ResponseWriter, r *http.Request) (*json.Decoder, error) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxWritableSandboxRequestBytes)
-	return json.NewDecoder(r.Body), nil
-}
-func decodeSandboxJSON(w http.ResponseWriter, r *http.Request, dst any) error {
-	d, err := sandboxDecoder(w, r)
+// configuredWritableSandbox returns nil after it has written an OAuth error.
+func configuredWritableSandbox(ctx context.Context, w http.ResponseWriter) facade4ovdb.WritableSandbox {
+	controller, err := newWritableSandbox(ctx)
 	if err != nil {
-		return err
+		writeOAuthError(w, "temporarily_unavailable", "Writable demo sandboxes are unavailable.", http.StatusServiceUnavailable)
+		return nil
 	}
-	return d.Decode(dst)
+	return controller
+}
+
+func sandboxDecoder(w http.ResponseWriter, r *http.Request) *json.Decoder {
+	r.Body = http.MaxBytesReader(w, r.Body, maxWritableSandboxRequestBytes)
+	return json.NewDecoder(r.Body)
 }
 
 func writeSandboxServiceError(w http.ResponseWriter, err error) {

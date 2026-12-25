@@ -77,6 +77,7 @@ func TestNeonCreateChildBranchWaitsForComputeOperation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	client.wait = func(context.Context, time.Duration) error { return nil }
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	created, err := client.CreateChildBranch(ctx, "project-1", "br-source", "demodb-user-123", .25, .25)
@@ -166,6 +167,7 @@ func TestNeonResetRolePasswordUsesExactChildAndWaitsWithoutReturningSecret(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
+	client.wait = func(context.Context, time.Duration) error { return nil }
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if err = client.ResetRolePassword(ctx, "project-1", "br-child", "demo_reader"); err != nil {

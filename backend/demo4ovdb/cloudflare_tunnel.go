@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 )
 
 // CloudflareTunnelConfig comes only from trusted server configuration. Its API
@@ -32,13 +31,7 @@ func NewCloudflareTunnelProvisioner(c CloudflareTunnelConfig) (*CloudflareTunnel
 	if c.AccountID == "" || c.ZoneID == "" || c.APIToken == "" || c.WorkerScript == "" || c.OriginSuffix != "openvaultdb.com" {
 		return nil, errors.New("complete trusted Cloudflare demo configuration is required")
 	}
-	client := c.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
-	}
-	copy := *client
-	copy.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &CloudflareTunnelProvisioner{config: c, client: &copy}, nil
+	return &CloudflareTunnelProvisioner{config: c, client: withoutRedirects(c.HTTPClient)}, nil
 }
 
 func (p *CloudflareTunnelProvisioner) Provision(ctx context.Context, session Session, originToken string, persist func(Resources) error) (string, string, error) {
@@ -98,18 +91,12 @@ func (p *CloudflareTunnelProvisioner) Reconcile(ctx context.Context, session Ses
 	host := "ovdb-demo-" + session.ID + "." + p.config.OriginSuffix
 	tunnelName := "ovdb-demo-" + session.ID
 	tunnelQuery := url.Values{"name": {tunnelName}, "is_deleted": {"false"}, "per_page": {"1000"}}
-	data, err := p.call(ctx, http.MethodGet, "/accounts/"+p.config.AccountID+"/cfd_tunnel?"+tunnelQuery.Encode(), nil)
+	type tunnel struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	tunnels, err := cloudflareGet[cloudflareList[tunnel]](ctx, p, "/accounts/"+p.config.AccountID+"/cfd_tunnel?"+tunnelQuery.Encode())
 	if err != nil {
-		return Resources{}, err
-	}
-	var tunnels struct {
-		Result []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"result"`
-		ResultInfo *cloudflareListResultInfo `json:"result_info"`
-	}
-	if err = json.Unmarshal(data, &tunnels); err != nil {
 		return Resources{}, err
 	}
 	if err = tunnels.ResultInfo.requireComplete(len(tunnels.Result)); err != nil {
@@ -125,19 +112,13 @@ func (p *CloudflareTunnelProvisioner) Reconcile(ctx context.Context, session Ses
 		}
 	}
 	dnsQuery := url.Values{"name.exact": {host}, "type": {"CNAME"}, "per_page": {"1000"}}
-	data, err = p.call(ctx, http.MethodGet, "/zones/"+p.config.ZoneID+"/dns_records?"+dnsQuery.Encode(), nil)
+	type dnsRecord struct {
+		ID      string `json:"id"`
+		Name    string `json:"name"`
+		Content string `json:"content"`
+	}
+	dns, err := cloudflareGet[cloudflareList[dnsRecord]](ctx, p, "/zones/"+p.config.ZoneID+"/dns_records?"+dnsQuery.Encode())
 	if err != nil {
-		return Resources{}, err
-	}
-	var dns struct {
-		Result []struct {
-			ID      string `json:"id"`
-			Name    string `json:"name"`
-			Content string `json:"content"`
-		} `json:"result"`
-		ResultInfo *cloudflareListResultInfo `json:"result_info"`
-	}
-	if err = json.Unmarshal(data, &dns); err != nil {
 		return Resources{}, err
 	}
 	if err = dns.ResultInfo.requireComplete(len(dns.Result)); err != nil {
@@ -166,18 +147,13 @@ func (p *CloudflareTunnelProvisioner) Reconcile(ctx context.Context, session Ses
 	// Workers Routes has no pagination parameter. The fixed-size response read
 	// in call() therefore proves we either received the complete bounded list
 	// or fail closed before using it for cleanup.
-	data, err = p.call(ctx, http.MethodGet, "/zones/"+p.config.ZoneID+"/workers/routes", nil)
+	type route struct {
+		ID      string `json:"id"`
+		Pattern string `json:"pattern"`
+		Script  string `json:"script"`
+	}
+	routes, err := cloudflareGet[cloudflareList[route]](ctx, p, "/zones/"+p.config.ZoneID+"/workers/routes")
 	if err != nil {
-		return Resources{}, err
-	}
-	var routes struct {
-		Result []struct {
-			ID      string `json:"id"`
-			Pattern string `json:"pattern"`
-			Script  string `json:"script"`
-		} `json:"result"`
-	}
-	if err = json.Unmarshal(data, &routes); err != nil {
 		return Resources{}, err
 	}
 	wantPattern := host + "/*"
@@ -194,6 +170,20 @@ func (p *CloudflareTunnelProvisioner) Reconcile(ctx context.Context, session Ses
 		result.RouteID = route.ID
 	}
 	return result, nil
+}
+
+type cloudflareList[T any] struct {
+	Result     []T                       `json:"result"`
+	ResultInfo *cloudflareListResultInfo `json:"result_info"`
+}
+
+// cloudflareGet reads a response whose success call has checked.
+func cloudflareGet[T any](ctx context.Context, p *CloudflareTunnelProvisioner, path string) (response T, err error) {
+	data, err := p.call(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return response, err
+	}
+	return response, json.Unmarshal(data, &response)
 }
 
 type cloudflareListResultInfo struct {
@@ -257,12 +247,11 @@ func (p *CloudflareTunnelProvisioner) create(ctx context.Context, path string, b
 		return "", err
 	}
 	var envelope struct {
-		Success bool `json:"success"`
-		Result  struct {
+		Result struct {
 			ID string `json:"id"`
 		} `json:"result"`
 	}
-	if json.Unmarshal(response, &envelope) != nil || !envelope.Success || envelope.Result.ID == "" {
+	if json.Unmarshal(response, &envelope) != nil || envelope.Result.ID == "" {
 		return "", errors.New("cloudflare create response missing resource ID")
 	}
 	return envelope.Result.ID, nil
@@ -271,18 +260,16 @@ func (p *CloudflareTunnelProvisioner) put(ctx context.Context, path string, body
 	return p.call(ctx, http.MethodPut, path, body)
 }
 func (p *CloudflareTunnelProvisioner) token(ctx context.Context, id string) (string, error) {
-	response, err := p.call(ctx, http.MethodGet, "/accounts/"+p.config.AccountID+"/cfd_tunnel/"+id+"/token", nil)
+	response, err := cloudflareGet[struct {
+		Result string `json:"result"`
+	}](ctx, p, "/accounts/"+p.config.AccountID+"/cfd_tunnel/"+id+"/token")
 	if err != nil {
 		return "", err
 	}
-	var envelope struct {
-		Success bool   `json:"success"`
-		Result  string `json:"result"`
-	}
-	if json.Unmarshal(response, &envelope) != nil || !envelope.Success || strings.TrimSpace(envelope.Result) == "" {
+	if strings.TrimSpace(response.Result) == "" {
 		return "", errors.New("cloudflare tunnel token response missing token")
 	}
-	return envelope.Result, nil
+	return response.Result, nil
 }
 func (p *CloudflareTunnelProvisioner) delete(ctx context.Context, path string) error {
 	_, err := p.call(ctx, http.MethodDelete, path, nil)
@@ -294,10 +281,7 @@ func (p *CloudflareTunnelProvisioner) delete(ctx context.Context, path string) e
 func (p *CloudflareTunnelProvisioner) call(ctx context.Context, method, path string, body any) ([]byte, error) {
 	var reader io.Reader
 	if body != nil {
-		encoded, err := json.Marshal(body)
-		if err != nil {
-			return nil, err
-		}
+		encoded, _ := json.Marshal(body) // maps of strings and other plain values
 		reader = bytes.NewReader(encoded)
 	}
 	request, err := http.NewRequestWithContext(ctx, method, "https://api.cloudflare.com/client/v4"+path, reader)

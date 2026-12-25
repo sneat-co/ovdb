@@ -56,9 +56,7 @@ type randomIDGenerator struct{}
 
 func (randomIDGenerator) NewID() (string, error) {
 	var value [16]byte
-	if _, err := rand.Read(value[:]); err != nil {
-		return "", err
-	}
+	_, _ = rand.Read(value[:]) // never fails
 	return hex.EncodeToString(value[:]), nil
 }
 

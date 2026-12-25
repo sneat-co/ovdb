@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,18 +21,22 @@ import (
 	"github.com/sneat-co/ovdb/backend/const4ovdb"
 )
 
-// generateTestKey creates an RSA key and returns it with its PKCS#1 PEM encoding.
-func generateTestKey(t *testing.T) (*rsa.PrivateKey, []byte) {
-	t.Helper()
+// testKey is an RSA key with its PKCS#1 PEM encoding. The tests share it, as it
+// takes a while to generate one.
+var testKey = sync.OnceValues(func() (*rsa.PrivateKey, []byte) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
-		t.Fatalf("failed to generate RSA key: %v", err)
+		panic(err)
 	}
-	pemBytes := pem.EncodeToMemory(&pem.Block{
+	return key, pem.EncodeToMemory(&pem.Block{
 		Type:  "RSA PRIVATE KEY",
 		Bytes: x509.MarshalPKCS1PrivateKey(key),
 	})
-	return key, pemBytes
+})
+
+func generateTestKey(t *testing.T) (*rsa.PrivateKey, []byte) {
+	t.Helper()
+	return testKey()
 }
 
 func TestNewMinter_errors(t *testing.T) {

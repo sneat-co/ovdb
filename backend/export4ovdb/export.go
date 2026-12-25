@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -87,15 +88,27 @@ type Receipt struct {
 	CompletedAt     time.Time                       `json:"completedAt,omitempty" firestore:"completedAt,omitempty"`
 }
 
+// replaceable reports whether a new export may take the place of this one.
+func (r *Receipt) replaceable() bool {
+	return r.State == StateFailed || r.State == StateClosedUnmerged
+}
+
 func (r Request) Validate() error {
-	if strings.TrimSpace(r.ApplicationID) == "" || strings.TrimSpace(r.ConnectionID) == "" || strings.TrimSpace(r.SpaceID) == "" || strings.TrimSpace(r.IdempotencyKey) == "" {
+	if strings.TrimSpace(r.IdempotencyKey) == "" {
 		return errors.New("application, connection, Space, and idempotency identities are required")
 	}
-	if strings.ContainsAny(r.SpaceID, "/\\") || strings.Contains(r.SpaceID, "..") {
-		return errors.New("space ID is not path-safe")
-	}
-	return nil
+	return r.validateIdentity()
 }
+
+// validateIdentity checks what identifies an export, which may be refreshed
+// without its idempotency key.
+func (r Request) validateIdentity() error {
+	if strings.TrimSpace(r.ApplicationID) == "" || strings.TrimSpace(r.ConnectionID) == "" || strings.TrimSpace(r.SpaceID) == "" {
+		return errors.New("application, connection, and Space identities are required")
+	}
+	return validateSpaceID(r.SpaceID)
+}
+
 func (s Snapshot) Validate() error {
 	if err := validateSpaceID(s.SpaceID); err != nil {
 		return err
@@ -194,7 +207,7 @@ func (s *Service) Start(ctx context.Context, r Request) (*Receipt, error) {
 	if err != nil {
 		return nil, err
 	}
-	if c.ApplicationID != r.ApplicationID || !contains(c.SpaceIDs, r.SpaceID) || c.Onboarding.State != connection4ovdb.OnboardingReady {
+	if c.ApplicationID != r.ApplicationID || !slices.Contains(c.SpaceIDs, r.SpaceID) || c.Onboarding.State != connection4ovdb.OnboardingReady {
 		return nil, fmt.Errorf("connection is not ready for this Space")
 	}
 	reused := false
@@ -205,19 +218,10 @@ func (s *Service) Start(ctx context.Context, r Request) (*Receipt, error) {
 		if old.IdempotencyKey == r.IdempotencyKey {
 			return old, nil
 		}
-		if old.State != StateFailed && old.State != StateClosedUnmerged {
+		if !old.replaceable() {
 			return nil, ErrExportConflict
 		}
 		reused = true
-		if _, err = s.Store.UpdateExport(ctx, old.ID, func(dst *Receipt) error {
-			dst.IdempotencyKey = r.IdempotencyKey
-			dst.State = StateCreating
-			dst.UpdatedAt = nowUTC(s.Now)
-			return nil
-		}); err != nil {
-			return nil, err
-		}
-		old.IdempotencyKey = r.IdempotencyKey
 	} else if !errors.Is(err, ErrExportNotFound) {
 		return nil, err
 	}
@@ -234,7 +238,17 @@ func (s *Service) Start(ctx context.Context, r Request) (*Receipt, error) {
 	snap.SourceRevision = DeterministicSourceRevision(snap)
 	now := nowUTC(s.Now)
 	reserved := Receipt{ID: exportID(r), ApplicationID: r.ApplicationID, ConnectionID: r.ConnectionID, SpaceID: r.SpaceID, IdempotencyKey: r.IdempotencyKey, SourceRevision: snap.SourceRevision, SchemaIdentity: snap.SchemaIdentity, State: StateCreating, CreatedAt: now, UpdatedAt: now}
-	if !reused {
+	if reused {
+		// Only now, so that a snapshot that cannot be read leaves the old export
+		// replaceable, and unless another request has already replaced it.
+		_, err = s.Store.UpdateExport(ctx, reserved.ID, func(dst *Receipt) error {
+			if !dst.replaceable() {
+				return ErrExportConflict
+			}
+			*dst = reserved
+			return nil
+		})
+	} else {
 		err = s.Store.CreateExport(ctx, &reserved)
 	}
 	if err != nil {
@@ -271,11 +285,8 @@ func (s *Service) Refresh(ctx context.Context, r Request, exportID string) (*Rec
 	if s.Store == nil || s.Provider == nil {
 		return nil, ErrSnapshotReaderUnavailable
 	}
-	if strings.TrimSpace(r.ApplicationID) == "" || strings.TrimSpace(r.ConnectionID) == "" || strings.TrimSpace(r.SpaceID) == "" {
-		return nil, errors.New("application, connection, and Space identities are required")
-	}
-	if strings.ContainsAny(r.SpaceID, "/\\") || strings.Contains(r.SpaceID, "..") {
-		return nil, errors.New("space ID is not path-safe")
+	if err := r.validateIdentity(); err != nil {
+		return nil, err
 	}
 	var old *Receipt
 	var err error
@@ -301,7 +312,7 @@ func (s *Service) Refresh(ctx context.Context, r Request, exportID string) (*Rec
 		}
 		return nil, err
 	}
-	return s.Store.UpdateExport(ctx, old.ID, func(dst *Receipt) error { *dst = updated; dst.ID = old.ID; dst.UpdatedAt = time.Now(); return nil })
+	return s.Store.UpdateExport(ctx, old.ID, func(dst *Receipt) error { *dst = updated; dst.ID = old.ID; dst.UpdatedAt = nowUTC(s.Now); return nil })
 }
 func exportID(r Request) string {
 	return r.ApplicationID + ":" + r.ConnectionID + ":" + r.SpaceID
@@ -311,12 +322,4 @@ func nowUTC(now func() time.Time) time.Time {
 		return now().UTC()
 	}
 	return time.Now().UTC()
-}
-func contains(v []string, s string) bool {
-	for _, x := range v {
-		if x == s {
-			return true
-		}
-	}
-	return false
 }

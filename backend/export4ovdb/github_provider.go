@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/go-github/v88/github"
 	"github.com/sneat-co/ovdb/backend/connection4ovdb"
+	"github.com/sneat-co/ovdb/backend/internal/githubapi"
 )
 
 type TokenSource func(context.Context, int64, string, map[string]string) (string, error)
@@ -29,22 +30,18 @@ func NewGitHubProvider(minter TokenSource, client *http.Client, baseURL string) 
 		client = http.DefaultClient
 	}
 	if strings.TrimSpace(baseURL) == "" {
-		baseURL = "https://api.github.com"
+		baseURL = githubapi.DefaultBaseURL
 	}
 	return &GitHubProvider{Minter: minter, Client: client, APIBaseURL: strings.TrimRight(baseURL, "/")}, nil
 }
 
-func (p *GitHubProvider) client(ctx context.Context, c *connection4ovdb.Connection) (*github.Client, error) {
-	token, err := p.Minter(ctx, c.InstallationID, c.Owner+"/"+c.Name, map[string]string{"contents": "write", "pull_requests": "write"})
+// client returns a client with an installation token for one repository.
+func (p *GitHubProvider) client(ctx context.Context, purpose string, installationID int64, repository string, permissions map[string]string) (*github.Client, error) {
+	token, err := p.Minter(ctx, installationID, repository, permissions)
 	if err != nil {
-		return nil, fmt.Errorf("mint export installation token: %w", err)
+		return nil, fmt.Errorf("mint export %s token: %w", purpose, err)
 	}
-	options := []github.ClientOptionsFunc{github.WithHTTPClient(p.Client), github.WithAuthToken(token)}
-	if p.APIBaseURL != "https://api.github.com" {
-		base := p.APIBaseURL + "/"
-		options = append(options, github.WithURLs(&base, &base))
-	}
-	return github.NewClient(options...)
+	return githubapi.NewClient(p.Client, token, p.APIBaseURL)
 }
 
 func (p *GitHubProvider) CreateExport(ctx context.Context, c *connection4ovdb.Connection, s Snapshot, idempotencyKey string) (Receipt, error) {
@@ -54,7 +51,7 @@ func (p *GitHubProvider) CreateExport(ctx context.Context, c *connection4ovdb.Co
 	if c == nil {
 		return Receipt{}, errors.New("connection is required")
 	}
-	client, err := p.client(ctx, c)
+	client, err := p.client(ctx, "installation", c.InstallationID, c.Owner+"/"+c.Name, map[string]string{"checks": "read", "contents": "write", "pull_requests": "write"})
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -94,9 +91,6 @@ func (p *GitHubProvider) CreateExport(ctx context.Context, c *connection4ovdb.Co
 	}
 	changes := make([]*github.TreeEntry, 0, len(s.Files))
 	for _, f := range s.Files {
-		if !strings.HasPrefix(f.Path, prefix) {
-			return Receipt{}, fmt.Errorf("%w: file %q is outside requested Space", ErrExportConflict, f.Path)
-		}
 		changes = append(changes, &github.TreeEntry{Path: github.Ptr(f.Path), Mode: github.Ptr("100644"), Type: github.Ptr("blob"), Content: github.Ptr(string(f.Content))})
 	}
 	tree, _, err := client.Git.CreateTree(ctx, c.Owner, repo, treeSHA, changes)
@@ -128,10 +122,9 @@ func (p *GitHubProvider) CreateExport(ctx context.Context, c *connection4ovdb.Co
 		}
 		return Receipt{}, fmt.Errorf("open export pull request: %w", err)
 	}
-	state, checkConclusion, checkedHead, checkErr := observeExportCheck(ctx, client, c.Owner, repo, head)
-	if checkErr != nil {
-		return Receipt{}, checkErr
-	}
+	// The pull request is open now: a check that cannot be read yet is left to a
+	// later refresh, or the export would be lost and opened a second time.
+	state, checkConclusion, checkedHead, _ := observeExportCheck(ctx, client, c.Owner, repo, head)
 	return Receipt{RepositoryID: c.RepositoryID, InstallationID: c.InstallationID, Owner: c.Owner, Repository: c.Name, Branch: c.Branch, BaseHeadSHA: base, ExportBranch: branch, ExportHeadSHA: head, PRNumber: pr.GetNumber(), PRURL: pr.GetHTMLURL(), CheckedHeadSHA: checkedHead, CheckConclusion: checkConclusion, State: state}, nil
 }
 
@@ -142,16 +135,7 @@ func (p *GitHubProvider) RefreshExport(ctx context.Context, r *Receipt) (Receipt
 	if r.InstallationID <= 0 || r.Owner == "" || r.Repository == "" {
 		return Receipt{}, errors.New("export receipt lacks repository identity")
 	}
-	token, err := p.Minter(ctx, r.InstallationID, r.Owner+"/"+r.Repository, map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read"})
-	if err != nil {
-		return Receipt{}, fmt.Errorf("mint export status token: %w", err)
-	}
-	options := []github.ClientOptionsFunc{github.WithHTTPClient(p.Client), github.WithAuthToken(token)}
-	if p.APIBaseURL != "https://api.github.com" {
-		base := p.APIBaseURL + "/"
-		options = append(options, github.WithURLs(&base, &base))
-	}
-	client, err := github.NewClient(options...)
+	client, err := p.client(ctx, "status", r.InstallationID, r.Owner+"/"+r.Repository, map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read"})
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -206,9 +190,6 @@ func observeExportCheck(ctx context.Context, client *github.Client, owner, repo,
 	checks, _, err := client.Checks.ListCheckRunsForRef(ctx, owner, repo, head, &github.ListCheckRunsOptions{CheckName: github.Ptr(name), AppID: &appID})
 	if err != nil {
 		return StateCreating, "", "", err
-	}
-	if checks.GetTotal() == 0 {
-		return StateCreating, "", "", nil
 	}
 	for _, run := range checks.CheckRuns {
 		if run.GetHeadSHA() != head {
