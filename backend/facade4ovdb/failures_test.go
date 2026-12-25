@@ -63,10 +63,16 @@ func testSpace(userID string) dbo4spaceus.SpaceEntry {
 	return space
 }
 
+// allowAnyInstallation makes the caller control every GitHub App installation.
+func allowAnyInstallation(t *testing.T) {
+	original := verifyInstallationControl
+	t.Cleanup(func() { verifyInstallationControl = original })
+	verifyInstallationControl = func(context.Context, string, int64, string) error { return nil }
+}
+
 func TestGrantsReportStorageFailures(t *testing.T) {
 	mockSpaceMembershipResolver(t)
-	t.Setenv(const4ovdb.EnvGitHubOAuthClientID, "")
-	t.Setenv(const4ovdb.EnvGitHubOAuthClientSecret, "")
+	allowAnyInstallation(t)
 	space := dto4spaceus.SpaceRequest{SpaceID: testSpaceID}
 	type run = func(ctx facade.ContextWithUser) error
 	setServer := func(ctx facade.ContextWithUser) error {
@@ -119,8 +125,7 @@ func TestInvalidGrantIsNotSaved(t *testing.T) {
 	stored.CreatedBy = ""
 	tx := &fakeTx{grantExists: true, grantData: stored}
 	mockWorkers(t, tx)
-	t.Setenv(const4ovdb.EnvGitHubOAuthClientID, "")
-	t.Setenv(const4ovdb.EnvGitHubOAuthClientSecret, "")
+	allowAnyInstallation(t)
 	_, err := SetGitHubGrant(ctxWithUser(adminUserID), SetGitHubGrantRequest{SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: testSpaceID}, InstallationID: 1, Repo: "octo/vault"})
 	if err == nil || !strings.Contains(err.Error(), "createdBy") || len(tx.setRecords) != 0 {
 		t.Errorf("saved %d records, %v", len(tx.setRecords), err)

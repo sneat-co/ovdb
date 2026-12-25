@@ -10,7 +10,6 @@ import (
 	"github.com/dal-go/record"
 	"github.com/sneat-co/ovdb/backend/connection4ovdb"
 	"github.com/sneat-co/ovdb/backend/const4ovdb"
-	"github.com/sneat-co/ovdb/backend/dbo4ovdb"
 	"github.com/sneat-co/ovdb/backend/demo4ovdb"
 	"github.com/sneat-co/ovdb/backend/deviceauth4ovdb"
 	"github.com/sneat-co/ovdb/backend/export4ovdb"
@@ -539,6 +538,5 @@ func checkParams(params *OvdbSpaceWorkerParams) error {
 	if params.UserID() != "u1" || params.Space.ID != "s1" || params.SpaceModuleEntry.Data == nil {
 		return errors.New("wrong worker parameters")
 	}
-	var _ *dbo4ovdb.OvdbSpaceDbo = params.SpaceModuleEntry.Data
 	return nil
 }
