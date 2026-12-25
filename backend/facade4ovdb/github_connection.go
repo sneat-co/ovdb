@@ -62,16 +62,21 @@ type githubConnectionService interface {
 	Refresh(ctx context.Context, request onboarding4ovdb.RefreshRequest) (*connection4ovdb.Connection, error)
 }
 
+// openStore opens a store of the control-plane database.
+func openStore[S any](ctx context.Context, open func(dal.DB) (S, error)) (store S, err error) {
+	db, err := facade.GetSneatDB(ctx)
+	if err != nil {
+		return store, fmt.Errorf("get control-plane database: %w", err)
+	}
+	return open(db)
+}
+
 var newGitHubConnectionService = func(ctx context.Context) (githubConnectionService, error) {
 	return defaultGitHubConnectionService(ctx)
 }
 
 var lookupGitHubConnectionForSpace = func(ctx context.Context, applicationID, spaceID string) (*connection4ovdb.Connection, error) {
-	db, err := facade.GetSneatDB(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("get control-plane database: %w", err)
-	}
-	store, err := dal4ovdb.NewConnectionStore(db)
+	store, err := openStore(ctx, dal4ovdb.NewConnectionStore)
 	if err != nil {
 		return nil, err
 	}
@@ -83,9 +88,6 @@ func StartGitHubConnection(ctx facade.ContextWithUser, request dto4spaceus.Space
 		return StartGitHubConnectionResponse{}, err
 	}
 	userID := ctx.User().GetUserID()
-	if userID == "" {
-		return StartGitHubConnectionResponse{}, fmt.Errorf("%w: no current user", facade.ErrUnauthorized)
-	}
 	if err := requireSpaceAdmin(ctx, request, userID); err != nil {
 		return StartGitHubConnectionResponse{}, err
 	}
@@ -132,9 +134,6 @@ func RefreshGitHubConnection(ctx facade.ContextWithUser, request RefreshGitHubCo
 		return GitHubConnectionResponse{}, err
 	}
 	userID := ctx.User().GetUserID()
-	if userID == "" {
-		return GitHubConnectionResponse{}, fmt.Errorf("%w: no current user", facade.ErrUnauthorized)
-	}
 	if err := requireSpaceAdmin(ctx, request.SpaceRequest, userID); err != nil {
 		return GitHubConnectionResponse{}, err
 	}
@@ -163,6 +162,9 @@ func RefreshGitHubConnection(ctx facade.ContextWithUser, request RefreshGitHubCo
 }
 
 func requireSpaceAdmin(ctx facade.ContextWithUser, request dto4spaceus.SpaceRequest, userID string) error {
+	if userID == "" {
+		return fmt.Errorf("%w: no current user", facade.ErrUnauthorized)
+	}
 	return runReadonlyOvdbSpaceWorker(ctx, ctx.User(), request,
 		func(ctx context.Context, tx dal.ReadTransaction, _ *dal4ovdb.OvdbSpaceWorkerParams) error {
 			return checkUserIsSpaceAdmin(ctx, tx, request.SpaceID, userID)
@@ -170,11 +172,7 @@ func requireSpaceAdmin(ctx facade.ContextWithUser, request dto4spaceus.SpaceRequ
 }
 
 func defaultGitHubConnectionService(ctx context.Context) (*onboarding4ovdb.Service, error) {
-	db, err := facade.GetSneatDB(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("get control-plane database: %w", err)
-	}
-	store, err := dal4ovdb.NewConnectionStore(db)
+	store, err := openStore(ctx, dal4ovdb.NewConnectionStore)
 	if err != nil {
 		return nil, err
 	}
@@ -185,17 +183,11 @@ func defaultGitHubConnectionService(ctx context.Context) (*onboarding4ovdb.Servi
 	if verifier == nil {
 		return nil, errors.New("GitHub installation verifier is not configured")
 	}
-	minter, err := token4ovdb.NewMinterFromEnv()
-	if err != nil {
-		return nil, fmt.Errorf("configure GitHub installation token minter: %w", err)
-	}
-	provider, err := onboarding4ovdb.NewGitHubProvider(minter, nil, "")
-	if err != nil {
-		return nil, err
-	}
+	minter, minterErr := token4ovdb.NewMinterFromEnv()
+	provider, providerErr := onboarding4ovdb.NewGitHubProvider(minter, nil, "")
 	service, err := onboarding4ovdb.NewService(store, store, verifier, provider, onboarding4ovdb.InGitDBCLIVersion)
-	if err != nil {
-		return nil, err
+	if err = errors.Join(minterErr, providerErr, err); err != nil {
+		return nil, fmt.Errorf("configure GitHub onboarding: %w", err)
 	}
 	service.AuthorizeSpaceAdmin = func(ctx context.Context, spaceID, userID string) error {
 		userCtx := facade.NewContextWithUserID(ctx, userID)

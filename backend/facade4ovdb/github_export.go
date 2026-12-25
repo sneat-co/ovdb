@@ -2,7 +2,7 @@ package facade4ovdb
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"github.com/sneat-co/ovdb/backend/connection4ovdb"
 	"github.com/sneat-co/ovdb/backend/dal4ovdb"
 	"github.com/sneat-co/ovdb/backend/export4ovdb"
@@ -40,76 +40,54 @@ func StartGitHubExport(ctx facade.ContextWithUser, r StartGitHubExportRequest) (
 	if err := r.Validate(); err != nil {
 		return GitHubExportResponse{}, err
 	}
-	if ctx.User().GetUserID() == "" {
-		return GitHubExportResponse{}, fmt.Errorf("%w: no current user", facade.ErrUnauthorized)
-	}
-	if err := requireSpaceAdmin(ctx, r.SpaceRequest, ctx.User().GetUserID()); err != nil {
-		return GitHubExportResponse{}, err
-	}
-	s, err := newGitHubExportService(ctx)
-	if err != nil {
-		return GitHubExportResponse{}, err
-	}
-	c, err := getConnectionForSpace(ctx, string(r.SpaceID))
+	s, c, err := openGitHubExport(ctx, r.SpaceRequest)
 	if err != nil {
 		return GitHubExportResponse{}, err
 	}
 	x, err := s.Start(ctx, export4ovdb.Request{ApplicationID: SneatAppApplicationID, ConnectionID: c.ID, SpaceID: string(r.SpaceID), IdempotencyKey: r.IdempotencyKey})
 	return GitHubExportResponse{Export: x}, err
 }
+
 func RefreshGitHubExport(ctx facade.ContextWithUser, r StatusGitHubExportRequest) (GitHubExportResponse, error) {
 	if err := r.Validate(); err != nil {
 		return GitHubExportResponse{}, err
 	}
-	if ctx.User().GetUserID() == "" {
-		return GitHubExportResponse{}, fmt.Errorf("%w: no current user", facade.ErrUnauthorized)
-	}
-	if err := requireSpaceAdmin(ctx, r.SpaceRequest, ctx.User().GetUserID()); err != nil {
-		return GitHubExportResponse{}, err
-	}
-	s, err := newGitHubExportService(ctx)
-	if err != nil {
-		return GitHubExportResponse{}, err
-	}
-	c, err := getConnectionForSpace(ctx, string(r.SpaceID))
+	s, c, err := openGitHubExport(ctx, r.SpaceRequest)
 	if err != nil {
 		return GitHubExportResponse{}, err
 	}
 	x, err := s.Refresh(ctx, export4ovdb.Request{ApplicationID: SneatAppApplicationID, ConnectionID: c.ID, SpaceID: string(r.SpaceID)}, r.ExportID)
 	return GitHubExportResponse{Export: x}, err
 }
-func getConnectionForSpace(ctx context.Context, spaceID string) (*connection4ovdb.Connection, error) {
-	db, err := facade.GetSneatDB(ctx)
-	if err != nil {
-		return nil, err
+
+// openGitHubExport returns the export service and the connection of a space to
+// its admin.
+func openGitHubExport(ctx facade.ContextWithUser, request dto4spaceus.SpaceRequest) (*export4ovdb.Service, *connection4ovdb.Connection, error) {
+	if err := requireSpaceAdmin(ctx, request, ctx.User().GetUserID()); err != nil {
+		return nil, nil, err
 	}
-	s, err := dal4ovdb.NewConnectionStore(db)
+	service, err := newGitHubExportService(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return s.GetConnectionForSpace(ctx, SneatAppApplicationID, spaceID)
+	connection, err := lookupGitHubConnectionForSpace(ctx, SneatAppApplicationID, string(request.SpaceID))
+	return service, connection, err
 }
+
 func defaultGitHubExportService(ctx context.Context) (*export4ovdb.Service, error) {
-	db, err := facade.GetSneatDB(ctx)
+	cs, err := openStore(ctx, dal4ovdb.NewConnectionStore)
 	if err != nil {
 		return nil, err
 	}
-	cs, err := dal4ovdb.NewConnectionStore(db)
+	es, err := openStore(ctx, dal4ovdb.NewExportStore)
 	if err != nil {
 		return nil, err
 	}
-	es, err := dal4ovdb.NewExportStore(db)
-	if err != nil {
-		return nil, err
-	}
-	minter, err := token4ovdb.NewMinterFromEnv()
-	if err != nil {
-		return nil, err
-	}
+	minter, minterErr := token4ovdb.NewMinterFromEnv()
 	provider, err := export4ovdb.NewGitHubProvider(func(ctx context.Context, id int64, repo string, permissions map[string]string) (string, error) {
 		return minter.InstallationTokenForPermissions(ctx, id, repo, token4ovdb.InstallationPermissions(permissions))
 	}, http.DefaultClient, "")
-	if err != nil {
+	if err = errors.Join(minterErr, err); err != nil {
 		return nil, err
 	}
 	snapshotReaderMu.RLock()

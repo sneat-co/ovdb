@@ -64,34 +64,23 @@ func NewConfiguredDemoSessions(ctx context.Context, c DemoServiceConfig) (DemoSe
 		strings.TrimSpace(c.WorkerScript) != demoWorkerScript {
 		return nil, errors.New("OVDB demo Worker endpoint, origin suffix, and script must use fixed trusted values")
 	}
-	db, err := facade.GetSneatDB(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("get OVDB demo database: %w", err)
-	}
-	store, err := dal4ovdb.NewDemoSessionStore(db)
+	store, err := openStore(ctx, dal4ovdb.NewDemoSessionStore)
 	if err != nil {
 		return nil, err
 	}
-	tunnels, err := demo4ovdb.NewCloudflareTunnelProvisioner(demo4ovdb.CloudflareTunnelConfig{
+	tunnels, tunnelsErr := demo4ovdb.NewCloudflareTunnelProvisioner(demo4ovdb.CloudflareTunnelConfig{
 		AccountID: c.CloudflareAccountID, ZoneID: c.CloudflareZoneID, APIToken: c.CloudflareAPIToken,
 		WorkerScript: demoWorkerScript, OriginSuffix: demoOriginSuffix, HTTPClient: c.HTTPClient,
 	})
-	if err != nil {
-		return nil, err
-	}
-	edge, err := demo4ovdb.NewHTTPControl(demoWorkerURL, c.ControlSecret, demoOriginSuffix, c.HTTPClient)
-	if err != nil {
-		return nil, err
-	}
+	edge, edgeErr := demo4ovdb.NewHTTPControl(demoWorkerURL, c.ControlSecret, demoOriginSuffix, c.HTTPClient)
 	lifecycle, err := demo4ovdb.NewService(demo4ovdb.Config{
 		Store: store, Spaces: registeredDemoSpaceCreator{}, Tunnels: tunnels, Edge: edge,
 		IDs: demo4ovdb.NewRandomIDGenerator(), Enabled: c.Enabled,
 	})
-	if err != nil {
+	if err = errors.Join(tunnelsErr, edgeErr, err); err != nil {
 		return nil, err
 	}
-	adapter := NewDemoServiceAdapter(lifecycle)
-	return &configuredDemoService{DemoServiceAdapter: adapter, lifecycle: lifecycle}, nil
+	return &configuredDemoService{DemoServiceAdapter: NewDemoServiceAdapter(lifecycle), lifecycle: lifecycle}, nil
 }
 
 // registeredDemoSpaceCreator makes the profile-linked Space and its stable

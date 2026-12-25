@@ -74,11 +74,7 @@ func (c *databaseCatalogue) List(ctx context.Context, userID string, request Dat
 	if err != nil {
 		return cloud.ListDatabasesResponse{}, err
 	}
-	response := cloud.ListDatabasesResponse{Databases: entries, NextPageToken: nextPageToken}
-	if response.Databases == nil {
-		response.Databases = []cloud.Database{}
-	}
-	return response, nil
+	return cloud.ListDatabasesResponse{Databases: entries, NextPageToken: nextPageToken}, nil
 }
 
 func (c *databaseCatalogue) Get(ctx context.Context, userID, id string) (cloud.GetDatabaseResponse, error) {
@@ -258,12 +254,6 @@ func catalogueCandidateSpaces(user *dbo4userus.UserDbo, requested string) ([]cor
 		}
 		return []coretypes.SpaceID{spaceID}, "personal", true, nil
 	}
-	if requested != "" {
-		if err := dbo4spaceus.ValidateSpaceID(coretypes.SpaceID(requested)); err != nil {
-			return nil, "", false, ErrDatabaseCatalogueInvalidRequest
-		}
-		return []coretypes.SpaceID{coretypes.SpaceID(requested)}, requested, false, nil
-	}
 	// The user summary is an enumeration aid only. Every returned ID is checked
 	// against the current root Space record before any registration is exposed.
 	ids := append([]string(nil), user.SpaceIDs...)
@@ -295,16 +285,18 @@ func registrationsForCurrentSpace(ctx context.Context, tx dal.ReadSession, space
 	spaceName := strings.TrimSpace(space.Title)
 	entries := make([]cloud.Database, 0, 3)
 
-	server := dal4ovdb.NewServerGrantEntry(spaceID)
-	if err := tx.Get(ctx, server.Record); err == nil && isSafeServerRegistration(server.Data) {
+	// A registration that is not safe to show is left out.
+	server, err := serverGrants.get(ctx, tx, spaceID)
+	if err != nil {
+		return nil, ErrDatabaseCatalogueUnavailable
+	}
+	if isSafeServerRegistration(server.Data) {
 		entries = append(entries, cloud.Database{
 			ID: stableCatalogueID("server", string(spaceID), server.Data.HostURL, server.Data.DatabaseID), Name: server.Data.DatabaseID,
 			SpaceID: string(spaceID), SpaceType: spaceType, SpaceName: spaceName, Provider: "server", Status: server.Data.Status,
 			ServerURL: server.Data.HostURL, ServerDatabaseID: server.Data.DatabaseID,
 			CreatedAt: catalogueTime(server.Data.CreatedAt), UpdatedAt: catalogueTime(server.Data.UpdatedAt),
 		})
-	} else if !record.IsNotFound(err) {
-		return nil, ErrDatabaseCatalogueUnavailable
 	}
 
 	connection, connectionErr := dal4ovdb.GetConnectionForSpace(ctx, tx, SneatAppApplicationID, string(spaceID))
@@ -315,14 +307,15 @@ func registrationsForCurrentSpace(ctx context.Context, tx dal.ReadSession, space
 		entries = append(entries, githubConnectionCatalogueEntry(spaceID, spaceType, spaceName, connection))
 	}
 
-	grant := dal4ovdb.NewGitHubGrantEntry(spaceID)
-	if err := tx.Get(ctx, grant.Record); err == nil && isSafeGitHubGrant(grant.Data) {
+	grant, err := gitHubGrants.get(ctx, tx, spaceID)
+	if err != nil {
+		return nil, ErrDatabaseCatalogueUnavailable
+	}
+	if isSafeGitHubGrant(grant.Data) {
 		legacy := githubGrantCatalogueEntry(spaceID, spaceType, spaceName, grant.Data)
 		if !hasGitHubTarget(entries, legacy) {
 			entries = append(entries, legacy)
 		}
-	} else if !record.IsNotFound(err) {
-		return nil, ErrDatabaseCatalogueUnavailable
 	}
 	return entries, nil
 }
@@ -408,11 +401,9 @@ func githubConnectionStatus(state connection4ovdb.OnboardingState) string {
 	}
 }
 
-func stableCatalogueID(parts ...string) string {
-	if len(parts) < 2 {
-		panic("catalogue id requires a kind and Space id")
-	}
-	space := base64.RawURLEncoding.EncodeToString([]byte(parts[1]))
+func stableCatalogueID(kind, spaceID string, target ...string) string {
+	space := base64.RawURLEncoding.EncodeToString([]byte(spaceID))
+	parts := append([]string{kind, spaceID}, target...)
 	digest := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
 	return fmt.Sprintf("db1%03d%s%s", len(space), space, base64.RawURLEncoding.EncodeToString(digest[:]))
 }

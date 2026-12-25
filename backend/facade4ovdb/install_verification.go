@@ -34,10 +34,18 @@ func defaultVerifyInstallationControl(ctx context.Context, code string, installa
 			"grant for installation %d bound on the admin check alone", installationID)
 		return nil
 	}
+	return verifyInstallation(ctx, verifier, code, installationID, repo)
+}
+
+type installationVerifier interface {
+	VerifyUserControlsInstallation(ctx context.Context, code string, installationID int64, repo string) error
+}
+
+func verifyInstallation(ctx context.Context, verifier installationVerifier, code string, installationID int64, repo string) error {
 	if code == "" {
 		return fmt.Errorf("%w: an install authorization code is required to bind a GitHub grant", facade.ErrBadRequest)
 	}
-	if err = verifier.VerifyUserControlsInstallation(ctx, code, installationID, repo); err != nil {
+	if err := verifier.VerifyUserControlsInstallation(ctx, code, installationID, repo); err != nil {
 		if errors.Is(err, token4ovdb.ErrInstallationNotControlled) {
 			return fmt.Errorf("%w: %v", facade.ErrForbidden, err)
 		}

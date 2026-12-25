@@ -10,7 +10,6 @@ import (
 	"github.com/sneat-co/ovdb/backend/const4ovdb"
 	"github.com/sneat-co/ovdb/backend/dal4ovdb"
 	"github.com/sneat-co/ovdb/backend/deviceauth4ovdb"
-	"github.com/sneat-co/sneat-go-core/facade"
 )
 
 const defaultDeviceAuthPublicOrigin = "https://cloud.openvaultdb.com"
@@ -18,11 +17,7 @@ const defaultDeviceAuthPublicOrigin = "https://cloud.openvaultdb.com"
 // NewDeviceAuthService builds the backend-owned device authorization service
 // from the host DALgo database and runtime secret configuration.
 func NewDeviceAuthService(ctx context.Context) (*deviceauth4ovdb.Service, error) {
-	db, err := facade.GetSneatDB(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("get device authorization database: %w", err)
-	}
-	store, err := dal4ovdb.NewDeviceAuthStore(db)
+	store, err := openStore(ctx, dal4ovdb.NewDeviceAuthStore)
 	if err != nil {
 		return nil, err
 	}
