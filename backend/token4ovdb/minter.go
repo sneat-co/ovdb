@@ -283,13 +283,10 @@ func (m *Minter) InstallationTokenForPermissions(ctx context.Context, installati
 		return "", err
 	}
 
-	body, err := json.Marshal(installationTokenRequest{
+	body, _ := json.Marshal(installationTokenRequest{ // strings are always encoded
 		Repositories: []string{name},
-		Permissions:  clonePermissions(permissions),
+		Permissions:  permissions,
 	})
-	if err != nil {
-		return "", fmt.Errorf("failed to marshal installation token request: %w", err)
-	}
 
 	url := fmt.Sprintf("%s/app/installations/%d/access_tokens", m.apiBaseURL, installationID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
@@ -370,12 +367,4 @@ func validateAndFingerprintPermissions(permissions InstallationPermissions) (str
 		fingerprint.WriteByte(';')
 	}
 	return fingerprint.String(), nil
-}
-
-func clonePermissions(permissions InstallationPermissions) map[string]string {
-	cloned := make(map[string]string, len(permissions))
-	for name, level := range permissions {
-		cloned[name] = level
-	}
-	return cloned
 }
