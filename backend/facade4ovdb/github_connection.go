@@ -183,7 +183,7 @@ func defaultGitHubConnectionService(ctx context.Context) (*onboarding4ovdb.Servi
 		return nil, fmt.Errorf("configure GitHub installation verifier: %w", err)
 	}
 	if verifier == nil {
-		return nil, errors.New("GitHub installation verifier is not configured")
+		return nil, errInstallationCheckNotConfigured
 	}
 	minter, err := token4ovdb.NewMinterFromEnv()
 	if err != nil {

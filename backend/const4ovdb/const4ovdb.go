@@ -37,9 +37,8 @@ const (
 	// App's user-authorization (OAuth) client credentials. They are used ONLY to
 	// verify that a grant caller actually controls the installation they claim —
 	// the anti-confused-deputy check in SetGitHubGrant (Decision 2 of the design
-	// doc). Token minting does NOT use these. When either is absent the check is
-	// dormant (skipped) so the feature stays fail-open until the owner configures
-	// OAuth; once BOTH are set the check becomes mandatory.
+	// doc). Token minting does NOT use these. When either is absent no new
+	// GitHub connection is accepted; grants that already exist keep working.
 	EnvGitHubOAuthClientID     = "OVDB_GITHUB_OAUTH_CLIENT_ID"
 	EnvGitHubOAuthClientSecret = "OVDB_GITHUB_OAUTH_CLIENT_SECRET"
 

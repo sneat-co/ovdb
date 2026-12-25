@@ -153,6 +153,7 @@ func TestSetGitHubGrantRequest_Validate(t *testing.T) {
 func TestSetGitHubGrant_createsNewGrant(t *testing.T) {
 	tx := &fakeTx{grantExists: false}
 	mockWorkers(t, tx)
+	mockVerify(t, nil)
 
 	response, err := SetGitHubGrant(ctxWithUser(adminUserID), SetGitHubGrantRequest{
 		SpaceRequest:   dto4spaceus.SpaceRequest{SpaceID: testSpaceID},
@@ -189,6 +190,7 @@ func TestSetGitHubGrant_createsNewGrant(t *testing.T) {
 func TestSetGitHubGrant_updatesExistingGrant(t *testing.T) {
 	tx := &fakeTx{grantExists: true, grantData: existingGrant()}
 	mockWorkers(t, tx)
+	mockVerify(t, nil)
 
 	response, err := SetGitHubGrant(ctxWithUser(adminUserID), SetGitHubGrantRequest{
 		SpaceRequest:   dto4spaceus.SpaceRequest{SpaceID: testSpaceID},
@@ -214,6 +216,7 @@ func TestSetGitHubGrant_updatesExistingGrant(t *testing.T) {
 func TestSetGitHubGrant_rejectsNonAdmin(t *testing.T) {
 	tx := &fakeTx{}
 	mockWorkers(t, tx)
+	mockVerify(t, nil)
 
 	_, err := SetGitHubGrant(ctxWithUser(plainUserID), SetGitHubGrantRequest{
 		SpaceRequest:   dto4spaceus.SpaceRequest{SpaceID: testSpaceID},
