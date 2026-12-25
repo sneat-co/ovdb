@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sneat-co/ovdb/backend/connection4ovdb"
+	"github.com/sneat-co/ovdb/backend/internal/githubapi"
 	"github.com/sneat-co/ovdb/backend/token4ovdb"
 )
 
@@ -173,11 +174,7 @@ func TestObserveValidationCheckStates(t *testing.T) {
 			})
 			server := httptest.NewServer(mux)
 			t.Cleanup(server.Close)
-			provider, err := NewGitHubProvider(new(recordingMinter), server.Client(), server.URL)
-			if err != nil {
-				t.Fatal(err)
-			}
-			client, err := provider.client("installation-secret")
+			client, err := githubapi.NewClient(server.Client(), "installation-secret", server.URL)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -357,11 +354,7 @@ func TestFindMissingManagedFilesRejectsConflict(t *testing.T) {
 	})
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
-	provider, err := NewGitHubProvider(new(recordingMinter), server.Client(), server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	client, err := provider.client("installation-secret")
+	client, err := githubapi.NewClient(server.Client(), "installation-secret", server.URL)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -38,9 +38,6 @@ func TestExportValidationAndHelpers(t *testing.T) {
 			t.Fatal("expected request validation error")
 		}
 	}
-	if contains([]string{"a"}, "b") {
-		t.Fatal("unexpected membership")
-	}
 	if nowUTC(nil).IsZero() {
 		t.Fatal("clock returned zero")
 	}

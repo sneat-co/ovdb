@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -95,7 +96,7 @@ func (s *memoryConnections) GetConnection(_ context.Context, id string) (*connec
 func (s *memoryConnections) GetConnectionForSpace(_ context.Context, applicationID, spaceID string) (*connection4ovdb.Connection, error) {
 	for i := len(s.puts) - 1; i >= 0; i-- {
 		connection := s.puts[i]
-		if connection.ApplicationID == applicationID && containsString(connection.SpaceIDs, spaceID) {
+		if connection.ApplicationID == applicationID && slices.Contains(connection.SpaceIDs, spaceID) {
 			copy := *connection
 			copy.SpaceIDs = append([]string(nil), connection.SpaceIDs...)
 			return &copy, nil
@@ -120,7 +121,7 @@ func (s *memoryConnections) EnsureConnection(ctx context.Context, candidate *con
 		return nil, false, errors.New("stable repository identity conflict")
 	}
 	for _, spaceID := range candidate.SpaceIDs {
-		if !containsString(existing.SpaceIDs, spaceID) {
+		if !slices.Contains(existing.SpaceIDs, spaceID) {
 			existing.SpaceIDs = append(existing.SpaceIDs, spaceID)
 		}
 	}
@@ -459,7 +460,7 @@ func TestServiceReusesRepositoryConnectionForSecondSpace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reused.ID != connection.ID || len(reused.SpaceIDs) != 2 || !containsString(reused.SpaceIDs, "space-1") || !containsString(reused.SpaceIDs, "space-2") {
+	if reused.ID != connection.ID || len(reused.SpaceIDs) != 2 || !slices.Contains(reused.SpaceIDs, "space-1") || !slices.Contains(reused.SpaceIDs, "space-2") {
 		t.Fatalf("repository connection was not reused for both Spaces: %+v", reused)
 	}
 	if provider.openCalls != 1 {

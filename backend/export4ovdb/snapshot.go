@@ -61,11 +61,8 @@ func BuildCompleteSpaceSnapshot(spaceID string, root Document, createdAt time.Ti
 	var out bytes.Buffer
 	encoder := yaml.NewEncoder(&out)
 	encoder.SetIndent(2)
-	if err = encoder.Encode(rootNode); err != nil {
+	if err = errors.Join(encoder.Encode(rootNode), encoder.Close()); err != nil {
 		return Snapshot{}, fmt.Errorf("encode canonical Space snapshot: %w", err)
-	}
-	if err = encoder.Close(); err != nil {
-		return Snapshot{}, fmt.Errorf("close canonical Space snapshot encoder: %w", err)
 	}
 	snapshot := Snapshot{
 		SpaceID:        spaceID,
@@ -77,10 +74,7 @@ func BuildCompleteSpaceSnapshot(spaceID string, root Document, createdAt time.Ti
 		}},
 	}
 	snapshot.SourceRevision = DeterministicSourceRevision(snapshot)
-	if err = snapshot.Validate(); err != nil {
-		return Snapshot{}, err
-	}
-	return snapshot, nil
+	return snapshot, snapshot.Validate()
 }
 
 func documentNode(document Document) (*yaml.Node, error) {
@@ -193,35 +187,32 @@ func valueNode(value any) (*yaml.Node, error) {
 			"longitude", floatNode(value.Longitude, 64),
 		), nil
 	case Vector32Value:
-		items := make([]any, len(value.Value))
-		for i, item := range value.Value {
-			items[i] = item
-		}
-		sequence, err := sequenceNode(items)
-		if err != nil {
-			return nil, err
-		}
-		return specialValueNode("vector32", "value", sequence), nil
+		return specialValueNode("vector32", "value", vectorNode(value.Value, 32)), nil
 	case Vector64Value:
-		items := make([]any, len(value.Value))
-		for i, item := range value.Value {
-			items[i] = item
-		}
-		sequence, err := sequenceNode(items)
-		if err != nil {
-			return nil, err
-		}
-		return specialValueNode("vector64", "value", sequence), nil
+		return specialValueNode("vector64", "value", vectorNode(value.Value, 64)), nil
 	default:
 		return nil, fmt.Errorf("unsupported Firestore value type %T", value)
 	}
 }
 
-func sequenceNode(values []any) (*yaml.Node, error) {
+func emptySequenceNode(length int) *yaml.Node {
 	node := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
-	if len(values) == 0 {
+	if length == 0 {
 		node.Style = yaml.FlowStyle
 	}
+	return node
+}
+
+func vectorNode[T float32 | float64](values []T, bits int) *yaml.Node {
+	node := emptySequenceNode(len(values))
+	for _, value := range values {
+		node.Content = append(node.Content, floatNode(float64(value), bits))
+	}
+	return node
+}
+
+func sequenceNode(values []any) (*yaml.Node, error) {
+	node := emptySequenceNode(len(values))
 	for i, value := range values {
 		item, err := valueNode(value)
 		if err != nil {

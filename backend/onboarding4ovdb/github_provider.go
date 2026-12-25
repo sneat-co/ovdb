@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/google/go-github/v88/github"
+	"github.com/sneat-co/ovdb/backend/internal/githubapi"
 	"github.com/sneat-co/ovdb/backend/token4ovdb"
 )
 
@@ -102,11 +104,7 @@ func (p *GitHubProvider) InspectRepository(ctx context.Context, installationID i
 	if err != nil {
 		return RepositoryReceipt{}, err
 	}
-	inspected, err := inspectRepository(ctx, client, owner, repository)
-	if err != nil {
-		return RepositoryReceipt{}, err
-	}
-	return inspected, nil
+	return inspectRepository(ctx, client, owner, repository)
 }
 
 func (p *GitHubProvider) OpenPullRequest(ctx context.Context, request OpenRequest) (OpenResult, error) {
@@ -215,24 +213,17 @@ func recoverOnboardingBranch(ctx context.Context, client *github.Client, request
 	if err != nil || len(missing) != 0 {
 		return OpenResult{}, ErrOnboardingBranchExists
 	}
-	pullRequests, _, err := client.PullRequests.List(ctx, request.Owner, request.Repository, &github.PullRequestListOptions{
-		State: "all", Head: request.Owner + ":" + request.Branch, Base: result.DefaultBranch,
-		ListOptions: github.ListOptions{PerPage: 10},
-	})
+	existing, err := findBranchPullRequest(ctx, client, request.Owner, request.Repository, request.Branch, result.DefaultBranch)
 	if err != nil {
-		return OpenResult{}, fmt.Errorf("recover onboarding pull request: %w", err)
+		return OpenResult{}, err
 	}
-	if len(pullRequests) > 1 {
-		return OpenResult{}, errors.New("multiple pull requests use the deterministic onboarding branch")
-	}
-	if len(pullRequests) == 1 {
-		pullRequest := pullRequests[0]
-		if pullRequest.GetHead().GetRef() != request.Branch || pullRequest.GetHead().GetSHA() != headSHA || pullRequest.GetBase().GetRef() != result.DefaultBranch {
+	if existing != nil {
+		if existing.GetHead().GetRef() != request.Branch || existing.GetHead().GetSHA() != headSHA || existing.GetBase().GetRef() != result.DefaultBranch {
 			return OpenResult{}, ErrOnboardingBranchExists
 		}
 		result.HeadSHA = headSHA
-		result.PRNumber = pullRequest.GetNumber()
-		result.PRURL = pullRequest.GetHTMLURL()
+		result.PRNumber = existing.GetNumber()
+		result.PRURL = existing.GetHTMLURL()
 		return result, nil
 	}
 	commit, response, err := client.Repositories.GetCommit(ctx, request.Owner, request.Repository, headSHA, &github.ListOptions{PerPage: 100})
@@ -243,17 +234,8 @@ func recoverOnboardingBranch(ctx context.Context, client *github.Client, request
 	if len(parents) != 1 || parents[0].GetSHA() != result.BaseHeadSHA || response == nil || response.NextPage != 0 {
 		return OpenResult{}, ErrOnboardingBranchExists
 	}
-	managedPaths := make(map[string]struct{}, len(profile))
-	for _, file := range profile {
-		managedPaths[file.Path] = struct{}{}
-	}
-	if len(commit.Files) == 0 {
+	if _, unexpected := unmanagedFile(commit.Files, profile); unexpected || len(commit.Files) == 0 {
 		return OpenResult{}, ErrOnboardingBranchExists
-	}
-	for _, file := range commit.Files {
-		if _, ok := managedPaths[file.GetFilename()]; !ok {
-			return OpenResult{}, ErrOnboardingBranchExists
-		}
 	}
 	pullRequest, err := createOnboardingPullRequest(ctx, client, request.Owner, request.Repository, request.Branch, result.DefaultBranch)
 	if err != nil {
@@ -263,6 +245,36 @@ func recoverOnboardingBranch(ctx context.Context, client *github.Client, request
 	result.PRNumber = pullRequest.GetNumber()
 	result.PRURL = pullRequest.GetHTMLURL()
 	return result, nil
+}
+
+// findBranchPullRequest returns the only pull request of the deterministic
+// onboarding branch, or nil. As every listed one it says nothing about a merge.
+func findBranchPullRequest(ctx context.Context, client *github.Client, owner, repository, branch, defaultBranch string) (*github.PullRequest, error) {
+	pullRequests, _, err := client.PullRequests.List(ctx, owner, repository, &github.PullRequestListOptions{
+		State: "all", Head: owner + ":" + branch, Base: defaultBranch,
+		ListOptions: github.ListOptions{PerPage: 10},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("find onboarding pull request: %w", err)
+	}
+	switch len(pullRequests) {
+	case 0:
+		return nil, nil
+	case 1:
+		return pullRequests[0], nil
+	default:
+		return nil, errors.New("multiple pull requests use the deterministic onboarding branch")
+	}
+}
+
+// unmanagedFile returns the first changed path that is not part of the profile.
+func unmanagedFile(files []*github.CommitFile, profile []ManagedFile) (path string, found bool) {
+	for _, file := range files {
+		if !slices.ContainsFunc(profile, func(managed ManagedFile) bool { return managed.Path == file.GetFilename() }) {
+			return file.GetFilename(), true
+		}
+	}
+	return "", false
 }
 
 func createOnboardingPullRequest(ctx context.Context, client *github.Client, owner, repository, branch, defaultBranch string) (*github.PullRequest, error) {
@@ -281,7 +293,11 @@ func (p *GitHubProvider) installationClient(ctx context.Context, installationID 
 	if err != nil {
 		return nil, fmt.Errorf("mint onboarding installation token: %w", err)
 	}
-	return p.client(token)
+	client, err := githubapi.NewClient(p.httpClient, token, p.apiBaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("create GitHub client: %w", err)
+	}
+	return client, nil
 }
 
 func inspectRepository(ctx context.Context, client *github.Client, owner, repositoryName string) (RepositoryReceipt, error) {
@@ -314,15 +330,12 @@ func inspectRepository(ctx context.Context, client *github.Client, owner, reposi
 }
 
 func (r OpenRequest) validate() error {
-	if !connectionIDPattern.MatchString(r.ConnectionID) {
-		return errors.New("connection id must be 1-64 safe branch characters")
-	}
-	if r.InstallationID <= 0 {
-		return errors.New("installation id must be positive")
-	}
 	expectedBranch, err := OnboardingBranch(r.ConnectionID)
 	if err != nil {
 		return err
+	}
+	if r.InstallationID <= 0 {
+		return errors.New("installation id must be positive")
 	}
 	if r.Branch != expectedBranch {
 		return errors.New("onboarding branch does not match the connection id")
@@ -366,19 +379,6 @@ func findMissingManagedFiles(ctx context.Context, client *github.Client, owner, 
 		}
 	}
 	return missing, nil
-}
-
-func (p *GitHubProvider) client(token string) (*github.Client, error) {
-	options := []github.ClientOptionsFunc{github.WithHTTPClient(p.httpClient), github.WithAuthToken(token)}
-	if p.apiBaseURL != token4ovdb.DefaultGitHubAPIBaseURL {
-		base := p.apiBaseURL + "/"
-		options = append(options, github.WithURLs(&base, &base))
-	}
-	client, err := github.NewClient(options...)
-	if err != nil {
-		return nil, fmt.Errorf("create GitHub client: %w", err)
-	}
-	return client, nil
 }
 
 func githubStatus(err error) int {

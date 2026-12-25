@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -157,10 +158,7 @@ func (s *Service) Complete(ctx context.Context, request CompleteRequest) (*conne
 		CreatedAt:  now, UpdatedAt: now,
 	}
 	candidate.Onboarding.PRBranch, err = OnboardingBranch(candidate.ID)
-	if err != nil {
-		return nil, fmt.Errorf("derive onboarding branch: %w", err)
-	}
-	if err = candidate.Validate(); err != nil {
+	if err = errors.Join(err, candidate.Validate()); err != nil {
 		return nil, fmt.Errorf("new repository connection is invalid: %w", err)
 	}
 	// Atomically create the repository connection or attach this Space to the
@@ -247,7 +245,7 @@ func (s *Service) Refresh(ctx context.Context, request RefreshRequest) (*connect
 	if err = connection.Validate(); err != nil {
 		return nil, fmt.Errorf("stored repository connection is invalid: %w", err)
 	}
-	if connection.ApplicationID != request.ApplicationID || !containsString(connection.SpaceIDs, request.SpaceID) {
+	if connection.ApplicationID != request.ApplicationID || !slices.Contains(connection.SpaceIDs, request.SpaceID) {
 		return nil, errors.New("repository connection does not belong to the authenticated application Space")
 	}
 	status, err := s.provider.RefreshOnboarding(ctx, StatusRequest{
@@ -288,8 +286,7 @@ func (s *Service) Refresh(ctx context.Context, request RefreshRequest) (*connect
 		current.Onboarding.CheckedHeadSHA = status.CheckedHeadSHA
 		current.UpdatedAt = refreshedAt
 		if status.State == connection4ovdb.OnboardingReady || status.State == connection4ovdb.OnboardingClosedUnmerged {
-			completedAt := refreshedAt
-			current.Onboarding.CompletedAt = completedAt
+			current.Onboarding.CompletedAt = refreshedAt
 		}
 		return nil
 	})
@@ -297,15 +294,6 @@ func (s *Service) Refresh(ctx context.Context, request RefreshRequest) (*connect
 		return connection, fmt.Errorf("persist onboarding status: %w", updateErr)
 	}
 	return updatedConnection, nil
-}
-
-func containsString(values []string, target string) bool {
-	for _, value := range values {
-		if value == target {
-			return true
-		}
-	}
-	return false
 }
 
 func repositoryConnectionID(applicationID string, repositoryID int64) string {

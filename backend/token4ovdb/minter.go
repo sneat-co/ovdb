@@ -29,6 +29,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/sneat-co/ovdb/backend/const4ovdb"
+	"github.com/sneat-co/ovdb/backend/internal/githubapi"
 )
 
 // TokenProvider supplies a GitHub token per request/refresh. It intentionally
@@ -40,7 +41,7 @@ type TokenProvider interface {
 
 const (
 	// DefaultGitHubAPIBaseURL is the GitHub REST API root.
-	DefaultGitHubAPIBaseURL = "https://api.github.com"
+	DefaultGitHubAPIBaseURL = githubapi.DefaultBaseURL
 
 	// appJWTLifetime keeps the app JWT under GitHub's 10-minute maximum.
 	appJWTLifetime = 9 * time.Minute
