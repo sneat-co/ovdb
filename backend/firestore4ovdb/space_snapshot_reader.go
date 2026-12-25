@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -232,16 +233,18 @@ func (firestoreSDKAccess) Get(ctx context.Context, document documentHandle, read
 		ref = ref.WithReadOptions(firestore.ReadTime(*readTime))
 	}
 	snapshot, err := ref.Get(ctx)
-	if status.Code(err) == codes.NotFound {
-		if snapshot == nil {
-			return documentRead{}, time.Time{}, nil
-		}
+	if status.Code(err) == codes.NotFound && snapshot != nil {
 		return documentRead{}, snapshot.ReadTime, nil
 	}
 	if err != nil {
 		return documentRead{}, time.Time{}, err
 	}
-	fields, err := convertMap(snapshot.Data())
+	// Not Data, which panics on what it cannot decode, such as a reference to a
+	// collection.
+	var data, fields map[string]any
+	if err = snapshot.DataTo(&data); err == nil {
+		fields, err = convertMap(data)
+	}
 	if err != nil {
 		return documentRead{}, time.Time{}, err
 	}
@@ -342,13 +345,5 @@ func validateSpaceID(spaceID string) error {
 }
 
 func equalStrings(left, right []string) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for i := range left {
-		if left[i] != right[i] {
-			return false
-		}
-	}
-	return true
+	return slices.Equal(left, right)
 }
