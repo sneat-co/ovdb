@@ -6,10 +6,10 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"reflect"
@@ -29,6 +29,8 @@ const (
 )
 
 var ErrUnsupportedSandboxSQL = errors.New("sandbox SQL supports one SELECT, INSERT, UPDATE, or DELETE statement")
+
+var errSampleGrowth = errors.New("sandbox sample databases reached their best-effort growth threshold; only reducing writes are allowed")
 
 type QueryResponse struct {
 	Columns []QueryColumn `json:"columns"`
@@ -68,17 +70,8 @@ func classifyExplainPlan(raw []byte) (sandboxStatement, error) {
 	var walk func(map[string]any, int)
 	walk = func(node map[string]any, depth int) {
 		if operation, ok := node["Operation"].(string); ok {
-			parsedOperation := sandboxStatement(strings.ToUpper(operation))
-			switch strings.ToUpper(operation) {
-			case "INSERT":
-				parsedOperation = sandboxInsert
-			case "UPDATE":
-				parsedOperation = sandboxUpdate
-			case "DELETE":
-				parsedOperation = sandboxDelete
-			}
 			if depth == 0 {
-				rootOperation = parsedOperation
+				rootOperation = sandboxStatement(strings.ToUpper(operation))
 			} else {
 				nestedOperation = true
 			}
@@ -92,16 +85,17 @@ func classifyExplainPlan(raw []byte) (sandboxStatement, error) {
 		}
 	}
 	walk(root, 0)
-	if rootOperation == "" && nestedOperation {
+	if nestedOperation {
 		return "", ErrUnsupportedSandboxSQL
 	}
-	if rootOperation == "" {
+	switch rootOperation {
+	case "":
 		return sandboxSelect, nil
-	}
-	if nestedOperation || rootOperation != sandboxInsert && rootOperation != sandboxUpdate && rootOperation != sandboxDelete {
+	case sandboxInsert, sandboxUpdate, sandboxDelete:
+		return rootOperation, nil
+	default:
 		return "", ErrUnsupportedSandboxSQL
 	}
-	return rootOperation, nil
 }
 
 func ValidateSandboxStatement(sql string) error {
@@ -155,19 +149,11 @@ func (p BranchPostgres) PrepareWriter(ctx context.Context, resources NeonBranchR
 		if !containsSampleDatabase(db) {
 			return databaseSizeSnapshot{}, errors.New("unexpected sample database in bootstrap request")
 		}
-		owner, err := p.connection(ctx, resources.ProjectID, resources.BranchID, db, p.AdminRole)
-		if err != nil {
-			return databaseSizeSnapshot{}, err
-		}
-		if err = p.restrictDatabase(ctx, owner, db, writerRole); err != nil {
+		if err := p.restrictDatabase(ctx, resources, db, writerRole); err != nil {
 			return databaseSizeSnapshot{}, err
 		}
 	}
-	owner, err := p.connection(ctx, resources.ProjectID, resources.BranchID, databases[0], p.AdminRole)
-	if err != nil {
-		return databaseSizeSnapshot{}, err
-	}
-	conn, err := p.connect(ctx, owner, QueryTimeout)
+	conn, err := p.connectAdmin(ctx, resources.ProjectID, resources.BranchID, databases[0])
 	if err != nil {
 		return databaseSizeSnapshot{}, err
 	}
@@ -177,24 +163,22 @@ func (p BranchPostgres) PrepareWriter(ctx context.Context, resources NeonBranchR
 		return databaseSizeSnapshot{}, safePGError(err)
 	}
 	sizes := make(map[string]int64, len(databases))
-	for rows.Next() {
-		var name string
-		var size int64
-		if err = rows.Scan(&name, &size); err != nil {
-			rows.Close()
-			return databaseSizeSnapshot{}, safePGError(err)
-		}
+	var name string
+	var size int64
+	errSize := errors.New("invalid sample database size measurement")
+	_, err = pgx.ForEachRow(rows, []any{&name, &size}, func() error {
 		if !containsSampleDatabase(name) || size <= 0 {
-			rows.Close()
-			return databaseSizeSnapshot{}, errors.New("invalid sample database size measurement")
+			return errSize
 		}
 		sizes[name] = size
+		return nil
+	})
+	if errors.Is(err, errSize) {
+		return databaseSizeSnapshot{}, errSize
 	}
-	if err = rows.Err(); err != nil {
-		rows.Close()
+	if err != nil {
 		return databaseSizeSnapshot{}, safePGError(err)
 	}
-	rows.Close()
 	if len(sizes) != len(databases) {
 		return databaseSizeSnapshot{}, errors.New("neon branch is missing one or more expected sample databases")
 	}
@@ -213,59 +197,9 @@ func (p BranchPostgres) resetInheritedLoginPasswords(ctx context.Context, resour
 	if !ok {
 		return errors.New("neon provider cannot isolate inherited sample credentials")
 	}
-	admin, err := p.connection(ctx, resources.ProjectID, resources.BranchID, SampleDatabaseIDs[0], p.AdminRole)
-	if err != nil {
-		return errors.New("load private branch administrator connection")
-	}
-	conn, err := p.connect(ctx, admin, QueryTimeout)
-	if err != nil {
-		return fmt.Errorf("connect to private branch administrator: %w", safePGConnectionError(err))
-	}
-	var marker pgtype.Text
-	if err = conn.QueryRow(ctx, `SELECT shobj_description(oid,'pg_authid') FROM pg_roles WHERE rolname=$1`, writer).Scan(&marker); err != nil {
-		_ = safePGConnectionClose(conn)
-		return safePGError(err)
-	}
-	if marker.Valid && marker.String == inheritedRoleResetComplete {
-		return safePGConnectionClose(conn)
-	}
-	if marker.Valid && marker.String != "" {
-		_ = safePGConnectionClose(conn)
-		return errors.New("inherited sample credential reset outcome is uncertain; branch remains unavailable")
-	}
-	quotedWriter := pgx.Identifier{writer}.Sanitize()
-	if _, err = conn.Exec(ctx, "COMMENT ON ROLE "+quotedWriter+" IS '"+inheritedRoleResetStarted+"'"); err != nil {
-		_ = safePGConnectionClose(conn)
-		return fmt.Errorf("mark inherited credential reset state: %w", safePGError(err))
-	}
-	rows, err := conn.Query(ctx, `SELECT rolname FROM pg_roles WHERE rolcanlogin AND rolname <> $1 AND rolname <> $2 ORDER BY rolname`, p.AdminRole, writer)
-	if err != nil {
-		_ = safePGConnectionClose(conn)
-		return safePGError(err)
-	}
-	var inherited []string
-	for rows.Next() {
-		var role string
-		if err = rows.Scan(&role); err != nil {
-			rows.Close()
-			_ = safePGConnectionClose(conn)
-			return safePGError(err)
-		}
-		if !validRoleName(role) || role == p.AdminRole || role == writer {
-			rows.Close()
-			_ = safePGConnectionClose(conn)
-			return errors.New("invalid inherited PostgreSQL login role")
-		}
-		inherited = append(inherited, role)
-	}
-	if err = rows.Err(); err != nil {
-		rows.Close()
-		_ = safePGConnectionClose(conn)
-		return safePGError(err)
-	}
-	rows.Close()
-	if err = safePGConnectionClose(conn); err != nil {
-		return safePGError(err)
+	inherited, err := p.startPasswordReset(ctx, resources, writer)
+	if err != nil || inherited == nil {
+		return err
 	}
 	for _, role := range inherited {
 		if err = resetter.ResetRolePassword(ctx, resources.ProjectID, resources.BranchID, role); err != nil {
@@ -277,19 +211,91 @@ func (p BranchPostgres) resetInheritedLoginPasswords(ctx context.Context, resour
 			return fmt.Errorf("inherited sample credential rotation did not complete for role %q; branch remains unavailable: %w", role, err)
 		}
 	}
-	admin, err = p.connection(ctx, resources.ProjectID, resources.BranchID, SampleDatabaseIDs[0], p.AdminRole)
+	conn, err := p.connectAdmin(ctx, resources.ProjectID, resources.BranchID, SampleDatabaseIDs[0])
 	if err != nil {
-		return errors.New("reload private branch administrator connection")
+		return err
 	}
-	conn, err = p.connect(ctx, admin, QueryTimeout)
-	if err != nil {
-		return fmt.Errorf("reconnect to private branch administrator: %w", safePGConnectionError(err))
-	}
-	if _, err = conn.Exec(ctx, "COMMENT ON ROLE "+quotedWriter+" IS '"+inheritedRoleResetComplete+"'"); err != nil {
+	if err = markPasswordReset(ctx, conn, writer, inheritedRoleResetComplete); err != nil {
 		_ = safePGConnectionClose(conn)
-		return fmt.Errorf("complete inherited credential reset: %w", safePGError(err))
+		return err
 	}
 	return safePGConnectionClose(conn)
+}
+
+// startPasswordReset marks the reset of the inherited logins as started and
+// returns them. It returns nil when an earlier reset is complete.
+func (p BranchPostgres) startPasswordReset(ctx context.Context, resources NeonBranchResources, writer string) (inherited []string, err error) {
+	conn, err := p.connectAdmin(ctx, resources.ProjectID, resources.BranchID, SampleDatabaseIDs[0])
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if closeErr := safePGConnectionClose(conn); err == nil {
+			err = closeErr
+		}
+	}()
+	var marker pgtype.Text
+	if err = conn.QueryRow(ctx, `SELECT shobj_description(oid,'pg_authid') FROM pg_roles WHERE rolname=$1`, writer).Scan(&marker); err != nil {
+		return nil, safePGError(err)
+	}
+	if marker.String == inheritedRoleResetComplete {
+		return nil, nil
+	}
+	if marker.String != "" {
+		return nil, errors.New("inherited sample credential reset outcome is uncertain; branch remains unavailable")
+	}
+	if err = markPasswordReset(ctx, conn, writer, inheritedRoleResetStarted); err != nil {
+		return nil, err
+	}
+	return p.inheritedLogins(ctx, conn, writer)
+}
+
+func markPasswordReset(ctx context.Context, conn postgresConn, writer, marker string) error {
+	if _, err := conn.Exec(ctx, "COMMENT ON ROLE "+pgx.Identifier{writer}.Sanitize()+" IS '"+marker+"'"); err != nil {
+		return fmt.Errorf("mark inherited credential reset state: %w", safePGError(err))
+	}
+	return nil
+}
+
+// inheritedLogins returns the login roles that a branch has from its source.
+// The result is never nil without an error.
+func (p BranchPostgres) inheritedLogins(ctx context.Context, conn postgresConn, writer string) ([]string, error) {
+	roles, err := queryNames(ctx, conn, `SELECT rolname FROM pg_roles WHERE rolcanlogin AND rolname <> $1 AND rolname <> $2 ORDER BY rolname`, p.AdminRole, writer)
+	if err != nil {
+		return nil, err
+	}
+	for _, role := range roles {
+		if !validRoleName(role) || role == p.AdminRole || role == writer {
+			return nil, errors.New("invalid inherited PostgreSQL login role")
+		}
+	}
+	return roles, nil
+}
+
+// queryNames returns the only column of a query. It is never nil without an error.
+func queryNames(ctx context.Context, conn postgresConn, sql string, args ...any) ([]string, error) {
+	rows, err := conn.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, safePGError(err)
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, safePGError(err)
+	}
+	return names, nil
+}
+
+// connectAdmin connects the server-only owner of the private branch.
+func (p BranchPostgres) connectAdmin(ctx context.Context, projectID, branchID, database string) (postgresConn, error) {
+	admin, err := p.connection(ctx, projectID, branchID, database, p.AdminRole)
+	if err != nil {
+		return nil, errors.New("load private branch administrator connection")
+	}
+	conn, err := p.connect(ctx, admin, QueryTimeout)
+	if err != nil {
+		return nil, fmt.Errorf("connect to private branch administrator: %w", safePGConnectionError(err))
+	}
+	return conn, nil
 }
 
 func safePGConnectionClose(conn postgresConn) error {
@@ -308,13 +314,13 @@ func safePGRollback(tx pgx.Tx) {
 }
 
 func (p BranchPostgres) ensureWriterRole(ctx context.Context, projectID, branchID, role string) error {
-	admin, err := p.connection(ctx, projectID, branchID, SampleDatabaseIDs[0], p.AdminRole)
+	password, err := p.writerPassword(projectID, branchID, role)
 	if err != nil {
-		return errors.New("load private branch administrator connection")
+		return err
 	}
-	conn, err := p.connect(ctx, admin, QueryTimeout)
+	conn, err := p.connectAdmin(ctx, projectID, branchID, SampleDatabaseIDs[0])
 	if err != nil {
-		return fmt.Errorf("connect to private branch administrator: %w", safePGConnectionError(err))
+		return err
 	}
 	var exists bool
 	err = conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname=$1)`, role).Scan(&exists)
@@ -326,17 +332,13 @@ func (p BranchPostgres) ensureWriterRole(ctx context.Context, projectID, branchI
 	if !exists {
 		_, err = conn.Exec(ctx, "CREATE ROLE "+quotedRole+" LOGIN NOINHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB NOBYPASSRLS NOREPLICATION")
 	}
-	password, passwordErr := p.writerPassword(projectID, branchID, role)
-	if err == nil && passwordErr == nil {
+	if err == nil {
 		// The password is a server-only HMAC of the private branch identity.
 		// Its base64url encoding is restricted to SQL-literal-safe characters.
 		_, err = conn.Exec(ctx, "ALTER ROLE "+quotedRole+" PASSWORD '"+password+"'")
 	}
-	if closeErr := safePGConnectionClose(conn); err == nil && closeErr != nil {
+	if closeErr := safePGConnectionClose(conn); err == nil {
 		err = closeErr
-	}
-	if passwordErr != nil {
-		return passwordErr
 	}
 	if err != nil {
 		return fmt.Errorf("create restricted branch writer role: %w", safePGError(err))
@@ -354,13 +356,9 @@ func (p BranchPostgres) writerPassword(projectID, branchID, role string) (string
 }
 
 func (p BranchPostgres) hardenWriterRole(ctx context.Context, projectID, branchID, database, role string) error {
-	admin, err := p.connection(ctx, projectID, branchID, database, p.AdminRole)
+	conn, err := p.connectAdmin(ctx, projectID, branchID, database)
 	if err != nil {
-		return errors.New("load private branch administrator connection")
-	}
-	conn, err := p.connect(ctx, admin, QueryTimeout)
-	if err != nil {
-		return fmt.Errorf("connect to private branch administrator: %w", safePGConnectionError(err))
+		return err
 	}
 	defer func() { _ = safePGConnectionClose(conn) }()
 	// The role is created with SQL instead of Neon's role API because that API
@@ -377,8 +375,8 @@ func (p BranchPostgres) hardenWriterRole(ctx context.Context, projectID, branchI
 	return nil
 }
 
-func (p BranchPostgres) restrictDatabase(ctx context.Context, owner NeonConnection, database, writer string) error {
-	conn, err := p.connect(ctx, owner, QueryTimeout)
+func (p BranchPostgres) restrictDatabase(ctx context.Context, resources NeonBranchResources, database, writer string) error {
+	conn, err := p.connectAdmin(ctx, resources.ProjectID, resources.BranchID, database)
 	if err != nil {
 		return err
 	}
@@ -390,24 +388,10 @@ func (p BranchPostgres) restrictDatabase(ctx context.Context, owner NeonConnecti
 			return fmt.Errorf("restrict cloned PostgreSQL database: %w", safePGError(err))
 		}
 	}
-	schemaRows, err := conn.Query(ctx, `SELECT nspname FROM pg_namespace WHERE nspname !~ '^pg_' AND nspname <> 'information_schema'`)
+	schemas, err := queryNames(ctx, conn, `SELECT nspname FROM pg_namespace WHERE nspname !~ '^pg_' AND nspname <> 'information_schema'`)
 	if err != nil {
-		return safePGError(err)
+		return err
 	}
-	var schemas []string
-	for schemaRows.Next() {
-		var schema string
-		if err = schemaRows.Scan(&schema); err != nil {
-			schemaRows.Close()
-			return safePGError(err)
-		}
-		schemas = append(schemas, schema)
-	}
-	if err = schemaRows.Err(); err != nil {
-		schemaRows.Close()
-		return safePGError(err)
-	}
-	schemaRows.Close()
 	if len(schemas) == 0 {
 		return errors.New("cloned PostgreSQL database has no usable schemas")
 	}
@@ -429,28 +413,10 @@ func (p BranchPostgres) restrictDatabase(ctx context.Context, owner NeonConnecti
 	// The original public sample login roles are copied by Neon branch cloning.
 	// Their passwords are reset through the branch-scoped Neon API before any
 	// database is opened to the private writer. Remove their database access too.
-	rows, err := conn.Query(ctx, `SELECT rolname FROM pg_roles WHERE rolcanlogin AND rolname <> $1 AND rolname <> $2`, p.AdminRole, writer)
+	readers, err := p.inheritedLogins(ctx, conn, writer)
 	if err != nil {
-		return safePGError(err)
+		return err
 	}
-	var readers []string
-	for rows.Next() {
-		var roleName string
-		if err = rows.Scan(&roleName); err != nil {
-			rows.Close()
-			return safePGError(err)
-		}
-		if !validRoleName(roleName) || roleName == p.AdminRole || roleName == writer {
-			rows.Close()
-			return errors.New("invalid inherited PostgreSQL login role")
-		}
-		readers = append(readers, roleName)
-	}
-	if err = rows.Err(); err != nil {
-		rows.Close()
-		return safePGError(err)
-	}
-	rows.Close()
 	for _, reader := range readers {
 		quoted := pgx.Identifier{reader}.Sanitize()
 		if _, err = conn.Exec(ctx, "REVOKE CONNECT ON DATABASE "+quotedDB+" FROM "+quoted); err != nil {
@@ -493,21 +459,12 @@ func (p BranchPostgres) Execute(ctx context.Context, sandbox Sandbox, database, 
 		return QueryResponse{}, err
 	}
 	if statement == sandboxInsert || statement == sandboxUpdate {
-		admin, e := p.connection(ctx, sandbox.ProjectID, sandbox.BranchID, database, p.AdminRole)
+		current, e := p.measureBranch(ctx, sandbox, database)
 		if e != nil {
-			return QueryResponse{}, errors.New("load private branch monitor connection")
-		}
-		monitor, e := p.connect(ctx, admin, timeout)
-		if e != nil {
-			return QueryResponse{}, errors.New("connect to private branch monitor")
-		}
-		current, measureErr := measureSampleBytes(ctx, monitor)
-		_ = safePGConnectionClose(monitor)
-		if measureErr != nil {
-			return QueryResponse{}, measureErr
+			return QueryResponse{}, e
 		}
 		if current >= sandbox.SampleGrowthLimitBytes {
-			return QueryResponse{}, errors.New("sandbox sample databases reached their best-effort growth threshold; only reducing writes are allowed")
+			return QueryResponse{}, errSampleGrowth
 		}
 	}
 	txOptions := pgx.TxOptions{}
@@ -537,6 +494,8 @@ func (p BranchPostgres) Execute(ctx context.Context, sandbox Sandbox, database, 
 		columnOIDs = append(columnOIDs, field.DataTypeOID)
 		columnFormats = append(columnFormats, field.Format)
 	}
+	empty, _ := json.Marshal(response) // names and numbers are always encoded
+	size := len(empty)
 	for rows.Next() {
 		if len(response.Rows) >= maxRows {
 			return QueryResponse{}, errors.New("sandbox query result exceeds row limit; transaction rolled back")
@@ -564,8 +523,12 @@ func (p BranchPostgres) Execute(ctx context.Context, sandbox Sandbox, database, 
 			}
 		}
 		response.Rows = append(response.Rows, values)
-		encoded, e := json.Marshal(response)
-		if e != nil || len(encoded) > maxBytes {
+		// The rows are encoded once each, with a comma between them.
+		encoded, e := json.Marshal(values)
+		if size += len(encoded); len(response.Rows) > 1 {
+			size++
+		}
+		if e != nil || size > maxBytes {
 			return QueryResponse{}, errors.New("sandbox query result exceeds byte limit; transaction rolled back")
 		}
 	}
@@ -574,21 +537,12 @@ func (p BranchPostgres) Execute(ctx context.Context, sandbox Sandbox, database, 
 	}
 	response.Command = rows.CommandTag().String()
 	if commandMayGrow(response.Command) {
-		admin, e := p.connection(ctx, sandbox.ProjectID, sandbox.BranchID, database, p.AdminRole)
-		if e != nil {
-			return QueryResponse{}, errors.New("load private branch monitor connection")
-		}
-		monitor, e := p.connect(ctx, admin, timeout)
-		if e != nil {
-			return QueryResponse{}, errors.New("connect to private branch monitor")
-		}
-		defer func() { _ = safePGConnectionClose(monitor) }()
-		current, e := measureSampleBytes(ctx, monitor)
+		current, e := p.measureBranch(ctx, sandbox, database)
 		if e != nil {
 			return QueryResponse{}, e
 		}
 		if current > sandbox.SampleGrowthLimitBytes {
-			return QueryResponse{}, errors.New("sandbox sample databases reached their best-effort growth threshold; only reducing writes are allowed")
+			return QueryResponse{}, errSampleGrowth
 		}
 	}
 	if err = tx.Commit(ctx); err != nil {
@@ -599,9 +553,6 @@ func (p BranchPostgres) Execute(ctx context.Context, sandbox Sandbox, database, 
 }
 
 func decodeExactJSON(raw []byte, typeOID uint32, format int16) (json.RawMessage, error) {
-	if typeOID != 114 && typeOID != 3802 {
-		return nil, errors.New("unsupported PostgreSQL JSON type")
-	}
 	if raw == nil {
 		return nil, nil // SQL NULL, distinct from the JSON literal null.
 	}
@@ -612,18 +563,27 @@ func decodeExactJSON(raw []byte, typeOID uint32, format int16) (json.RawMessage,
 		}
 		raw = raw[1:]
 	}
-	if !json.Valid(raw) {
-		return nil, errors.New("invalid PostgreSQL JSON value")
-	}
 	// Decode with UseNumber to validate nested values without converting large
 	// integers through float64. Re-marshal to return a safe, exact JSON value.
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	var value any
-	if err := decoder.Decode(&value); err != nil {
-		return nil, err
+	err := decoder.Decode(&value)
+	if _, end := decoder.Token(); err != nil || end != io.EOF {
+		return nil, errors.New("invalid PostgreSQL JSON value")
 	}
 	return json.Marshal(value)
+}
+
+// measureBranch returns the size of the sample databases as the owner of the
+// branch sees it, which includes what an open transaction has written.
+func (p BranchPostgres) measureBranch(ctx context.Context, sandbox Sandbox, database string) (int64, error) {
+	conn, err := p.connectAdmin(ctx, sandbox.ProjectID, sandbox.BranchID, database)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = safePGConnectionClose(conn) }()
+	return measureSampleBytes(ctx, conn)
 }
 
 func measureSampleBytes(ctx context.Context, conn postgresConn) (int64, error) {
@@ -699,33 +659,11 @@ func safeJSONValue(value any, typeOID uint32) (any, error) {
 	case nil, string, bool:
 		return v, nil
 	case []byte:
-		if typeOID == 114 || typeOID == 3802 {
-			if !json.Valid(v) {
-				return nil, errors.New("invalid PostgreSQL JSON result")
-			}
-			return json.RawMessage(v), nil
-		}
 		return map[string]string{"encoding": "base64", "value": base64.StdEncoding.EncodeToString(v)}, nil
 	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
 		return fmt.Sprint(v), nil
-	case json.RawMessage:
-		if !json.Valid(v) {
-			return nil, errors.New("invalid json result")
-		}
-		return json.RawMessage(v), nil
 	case pgtype.Numeric:
-		if !v.Valid {
-			return nil, nil
-		}
-		encoded, err := v.Value()
-		if err != nil {
-			return nil, errors.New("invalid PostgreSQL numeric result")
-		}
-		text, ok := encoded.(string)
-		if !ok {
-			return nil, errors.New("invalid PostgreSQL numeric representation")
-		}
-		return text, nil
+		return v.Value()
 	case time.Time:
 		switch typeOID {
 		case 1082: // date
@@ -735,50 +673,41 @@ func safeJSONValue(value any, typeOID uint32) (any, error) {
 		default: // timestamp with time zone
 			return v.UTC().Format(time.RFC3339Nano), nil
 		}
+	case [16]byte: // uuid
+		return fmt.Sprintf("%x-%x-%x-%x-%x", v[:4], v[4:6], v[6:8], v[8:10], v[10:]), nil
 	case json.Marshaler:
-		encoded, err := v.MarshalJSON()
-		if err != nil || !json.Valid(encoded) {
-			return nil, errors.New("invalid PostgreSQL JSON value")
+		return encodeJSONValue(v)
+	case []any:
+		out := make([]any, len(v))
+		for i, item := range v {
+			var err error
+			if out[i], err = safeJSONValue(item, arrayElementOIDs[typeOID]); err != nil {
+				return nil, err
+			}
 		}
-		return json.RawMessage(encoded), nil
+		return out, nil
 	default:
-		rv := reflect.ValueOf(v)
-		if typeOID == 2950 && rv.IsValid() && rv.Kind() == reflect.Array && rv.Len() == 16 && rv.Type().Elem().Kind() == reflect.Uint8 {
-			id := make([]byte, 16)
-			for i := range id {
-				id[i] = byte(rv.Index(i).Uint())
-			}
-			hexID := hex.EncodeToString(id)
-			return hexID[0:8] + "-" + hexID[8:12] + "-" + hexID[12:16] + "-" + hexID[16:20] + "-" + hexID[20:32], nil
-		}
-		if rv.IsValid() && rv.Kind() == reflect.Map {
-			encoded, err := json.Marshal(v)
-			if err != nil || !json.Valid(encoded) {
-				return nil, errors.New("invalid PostgreSQL JSON object")
-			}
-			return json.RawMessage(encoded), nil
-		}
-		if rv.IsValid() && (rv.Kind() == reflect.Array || rv.Kind() == reflect.Slice) {
-			out := make([]any, rv.Len())
-			for i := 0; i < rv.Len(); i++ {
-				item, err := safeJSONValue(rv.Index(i).Interface(), 0)
-				if err != nil {
-					return nil, err
-				}
-				out[i] = item
-			}
-			return out, nil
+		if reflect.TypeOf(v).Kind() == reflect.Map {
+			return encodeJSONValue(v)
 		}
 		return nil, errors.New("unsupported PostgreSQL result type")
 	}
 }
 
+// arrayElementOIDs has the element types of arrays whose text depends on them.
+var arrayElementOIDs = map[uint32]uint32{1182: 1082, 1115: 1114}
+
+func encodeJSONValue(value any) (any, error) {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return nil, errors.New("invalid PostgreSQL JSON value")
+	}
+	return json.RawMessage(encoded), nil
+}
+
 func postgresDSN(host, database, role, password string, timeout time.Duration) string {
 	u := url.URL{Scheme: "postgres", Host: host, Path: "/" + database, User: url.UserPassword(role, password)}
 	connectTimeout := int((timeout + time.Second - 1) / time.Second)
-	if connectTimeout < 1 || connectTimeout > 10 {
-		connectTimeout = 10
-	}
 	q := url.Values{"sslmode": []string{"verify-full"}, "connect_timeout": []string{fmt.Sprint(connectTimeout)}}
 	u.RawQuery = q.Encode()
 	return u.String()
