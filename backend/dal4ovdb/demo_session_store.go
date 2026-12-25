@@ -1,9 +1,9 @@
 package dal4ovdb
 
 import (
+	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"reflect"
 	"time"
 
@@ -64,7 +64,9 @@ func (s *DemoSessionStore) Begin(ctx context.Context, candidate demo4ovdb.Sessio
 	if candidate.ID == "" || candidate.OwnerUserID == "" || candidate.SpaceID == "" || candidate.RequestID == "" || candidate.OriginTokenHash == "" || candidate.LocalPort < 1 || candidate.ExpiresAt.IsZero() || limit < 1 {
 		return result, errors.New("invalid demo reservation")
 	}
+	reservation := candidate
 	err := s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		candidate := reservation // changed below, and the transaction may be retried
 		capacity := new(demoCapacity)
 		capacityRecord := record.NewRecordWithData(globalKey(demoCapacityCollection, demoCapacityID), capacity)
 		owner := new(demoOwnerRef)
@@ -113,10 +115,7 @@ func (s *DemoSessionStore) Begin(ctx context.Context, candidate demo4ovdb.Sessio
 		if err := tx.Set(ctx, capacityRecord); err != nil {
 			return err
 		}
-		if err := putDemoSession(ctx, tx, candidate); err != nil {
-			return err
-		}
-		if err := tx.Set(ctx, ownerRecord); err != nil {
+		if err := putDemoState(ctx, tx, ownerRecord, &candidate); err != nil {
 			return err
 		}
 		result = demo4ovdb.BeginResult{Session: candidate}
@@ -128,18 +127,15 @@ func (s *DemoSessionStore) Begin(ctx context.Context, candidate demo4ovdb.Sessio
 func (s *DemoSessionStore) PersistResources(ctx context.Context, ownerID, sessionID string, resources demo4ovdb.Resources) error {
 	return s.updatePending(ctx, ownerID, sessionID, func(session *demo4ovdb.Session) error { session.Resources = resources; return nil })
 }
+
+// updatePending changes the session that its owner is provisioning.
 func (s *DemoSessionStore) updatePending(ctx context.Context, ownerID, sessionID string, update func(*demo4ovdb.Session) error) error {
 	return s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		owner := new(demoOwnerRef)
-		ownerRecord := record.NewRecordWithData(globalKey(demoOwnersCollection, ownerID), owner)
-		session, err := getDemoSession(ctx, tx, sessionID)
+		session, owner, _, err := getDemoSessionAndOwner(ctx, tx, ownerID, sessionID)
 		if err != nil {
 			return err
 		}
-		if err = tx.Get(ctx, ownerRecord); err != nil {
-			return err
-		}
-		if owner.OperationSessionID != sessionID || owner.PendingSessionID != sessionID || session.OwnerUserID != ownerID || session.State != demo4ovdb.SessionPending {
+		if !owner.provisions(session) {
 			return demo4ovdb.ErrBusy
 		}
 		if err = update(session); err != nil {
@@ -151,13 +147,8 @@ func (s *DemoSessionStore) updatePending(ctx context.Context, ownerID, sessionID
 
 func (s *DemoSessionStore) LoadPending(ctx context.Context, ownerID, sessionID string) (out demo4ovdb.Session, resultErr error) {
 	err := s.db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
-		owner := new(demoOwnerRef)
-		ownerRecord := record.NewRecordWithData(globalKey(demoOwnersCollection, ownerID), owner)
-		session, err := getDemoSession(ctx, tx, sessionID)
+		session, owner, _, err := getDemoSessionAndOwner(ctx, tx, ownerID, sessionID)
 		if err != nil {
-			return err
-		}
-		if err = tx.Get(ctx, ownerRecord); err != nil {
 			return err
 		}
 		if session.OwnerUserID != ownerID || owner.OperationSessionID != sessionID || session.State != demo4ovdb.SessionPending {
@@ -166,52 +157,33 @@ func (s *DemoSessionStore) LoadPending(ctx context.Context, ownerID, sessionID s
 		out = *session
 		return nil
 	})
-	if record.IsNotFound(err) {
-		return out, demo4ovdb.ErrNotFound
-	}
-	return out, err
+	return out, mapDemoSessionNotFound(err)
 }
 
 func (s *DemoSessionStore) Activate(ctx context.Context, ownerID, sessionID string) (active demo4ovdb.Session, previous *demo4ovdb.Session, resultErr error) {
 	err := s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		owner := new(demoOwnerRef)
-		ownerRecord := record.NewRecordWithData(globalKey(demoOwnersCollection, ownerID), owner)
-		candidate, err := getDemoSession(ctx, tx, sessionID)
+		candidate, owner, ownerRecord, err := getDemoSessionAndOwner(ctx, tx, ownerID, sessionID)
 		if err != nil {
 			return err
 		}
-		if err = tx.Get(ctx, ownerRecord); err != nil {
-			return err
-		}
-		if candidate.OwnerUserID != ownerID || candidate.State != demo4ovdb.SessionPending || owner.OperationSessionID != sessionID || owner.PendingSessionID != sessionID {
+		if !owner.provisions(candidate) {
 			return demo4ovdb.ErrBusy
 		}
+		changed := []*demo4ovdb.Session{candidate}
 		if candidate.PreviousSessionID != "" {
 			previous, err = getDemoSession(ctx, tx, candidate.PreviousSessionID)
 			if err != nil {
 				return err
 			}
+			previous.State = demo4ovdb.SessionCleanupPending
+			changed = append(changed, previous)
+		} else {
+			owner.OperationSessionID = ""
 		}
 		candidate.State = demo4ovdb.SessionActive
 		owner.ActiveSessionID, owner.PendingSessionID = sessionID, ""
-		if previous == nil {
-			owner.OperationSessionID = ""
-		} else {
-			previous.State = demo4ovdb.SessionCleanupPending
-		}
-		if err = putDemoSession(ctx, tx, *candidate); err != nil {
-			return err
-		}
-		if previous != nil {
-			if err = putDemoSession(ctx, tx, *previous); err != nil {
-				return err
-			}
-		}
-		if err = tx.Set(ctx, ownerRecord); err != nil {
-			return err
-		}
 		active = *candidate
-		return nil
+		return putDemoState(ctx, tx, ownerRecord, changed...)
 	})
 	return active, previous, err
 }
@@ -223,6 +195,9 @@ func (s *DemoSessionStore) Active(ctx context.Context, ownerID, spaceID string, 
 		if err := tx.Get(ctx, record.NewRecordWithData(globalKey(demoOwnersCollection, ownerID), owner)); err != nil {
 			return err
 		}
+		if owner.ActiveSessionID == "" {
+			return demo4ovdb.ErrNotFound // the last session has ended
+		}
 		session, err := getDemoSession(ctx, tx, owner.ActiveSessionID)
 		if err != nil {
 			return err
@@ -233,167 +208,89 @@ func (s *DemoSessionStore) Active(ctx context.Context, ownerID, spaceID string, 
 		out = session
 		return nil
 	})
-	if record.IsNotFound(err) {
-		return nil, demo4ovdb.ErrNotFound
-	}
-	return out, err
+	return out, mapDemoSessionNotFound(err)
 }
 
 func (s *DemoSessionStore) BeginEnd(ctx context.Context, ownerID, sessionID string) (out demo4ovdb.Session, resultErr error) {
 	err := s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		owner := new(demoOwnerRef)
-		ownerRecord := record.NewRecordWithData(globalKey(demoOwnersCollection, ownerID), owner)
-		session, err := getDemoSession(ctx, tx, sessionID)
+		session, owner, ownerRecord, err := getDemoSessionAndOwner(ctx, tx, ownerID, sessionID)
 		if err != nil {
-			return err
-		}
-		if err = tx.Get(ctx, ownerRecord); err != nil {
 			return err
 		}
 		if session.OwnerUserID != ownerID || owner.ActiveSessionID != sessionID || owner.OperationSessionID != "" {
 			return demo4ovdb.ErrNotFound
 		}
 		session.State, owner.OperationSessionID = demo4ovdb.SessionCleanupPending, sessionID
-		if err = putDemoSession(ctx, tx, *session); err != nil {
-			return err
-		}
-		if err = tx.Set(ctx, ownerRecord); err != nil {
-			return err
-		}
 		out = *session
-		return nil
+		return putDemoState(ctx, tx, ownerRecord, session)
 	})
-	if record.IsNotFound(err) {
-		return out, demo4ovdb.ErrNotFound
-	}
-	return out, err
+	return out, mapDemoSessionNotFound(err)
 }
 
 func (s *DemoSessionStore) BeginExpiredCleanup(ctx context.Context, sessionID string, now time.Time) (out demo4ovdb.Session, resultErr error) {
 	err := s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		session, err := getDemoSession(ctx, tx, sessionID)
+		session, owner, ownerRecord, err := getDemoSessionAndOwner(ctx, tx, "", sessionID)
 		if err != nil {
-			return err
-		}
-		owner := new(demoOwnerRef)
-		ownerRecord := record.NewRecordWithData(globalKey(demoOwnersCollection, session.OwnerUserID), owner)
-		if err = tx.Get(ctx, ownerRecord); err != nil {
 			return err
 		}
 		if now.Before(session.ExpiresAt) || session.State == demo4ovdb.SessionCleaned {
 			return demo4ovdb.ErrNotFound
 		}
-		if session.UncertainResources {
-			return demo4ovdb.ErrBusy
-		}
-		if owner.OperationSessionID != "" && owner.OperationSessionID != sessionID {
+		if session.UncertainResources || owner.OperationSessionID != "" && owner.OperationSessionID != sessionID {
 			return demo4ovdb.ErrBusy
 		}
 		session.State, owner.OperationSessionID = demo4ovdb.SessionCleanupPending, sessionID
 		if owner.PendingSessionID == sessionID {
 			owner.PendingSessionID = ""
 		}
-		if err = putDemoSession(ctx, tx, *session); err != nil {
-			return err
-		}
-		if err = tx.Set(ctx, ownerRecord); err != nil {
-			return err
-		}
 		out = *session
-		return nil
+		return putDemoState(ctx, tx, ownerRecord, session)
 	})
-	if record.IsNotFound(err) {
-		return out, demo4ovdb.ErrNotFound
-	}
-	return out, err
+	return out, mapDemoSessionNotFound(err)
 }
 
 func (s *DemoSessionStore) MarkProvisionUncertain(ctx context.Context, ownerID, sessionID string, cause error) error {
 	if cause == nil {
 		return errors.New("uncertain provisioning cause is required")
 	}
-	return s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		session, err := getDemoSession(ctx, tx, sessionID)
-		if err != nil {
-			return err
-		}
-		owner := new(demoOwnerRef)
-		if err = tx.Get(ctx, record.NewRecordWithData(globalKey(demoOwnersCollection, ownerID), owner)); err != nil {
-			return err
-		}
-		if session.OwnerUserID != ownerID || owner.OperationSessionID != sessionID || session.State != demo4ovdb.SessionPending {
-			return demo4ovdb.ErrBusy
-		}
+	return s.updatePending(ctx, ownerID, sessionID, func(session *demo4ovdb.Session) error {
 		session.UncertainResources, session.CleanupError = true, cause.Error()
-		return putDemoSession(ctx, tx, *session)
+		return nil
 	})
 }
 
 func (s *DemoSessionStore) ResolveUncertain(ctx context.Context, ownerID, sessionID string, resources demo4ovdb.Resources) error {
-	return s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		session, err := getDemoSession(ctx, tx, sessionID)
-		if err != nil {
-			return err
-		}
-		owner := new(demoOwnerRef)
-		if err = tx.Get(ctx, record.NewRecordWithData(globalKey(demoOwnersCollection, ownerID), owner)); err != nil {
-			return err
-		}
-		if session.OwnerUserID != ownerID || owner.OperationSessionID != sessionID || session.State != demo4ovdb.SessionPending || !session.UncertainResources {
+	return s.updatePending(ctx, ownerID, sessionID, func(session *demo4ovdb.Session) error {
+		if !session.UncertainResources {
 			return demo4ovdb.ErrBusy
 		}
 		session.Resources, session.UncertainResources = resources, false
-		return putDemoSession(ctx, tx, *session)
+		return nil
 	})
 }
 
 func (s *DemoSessionStore) CompleteCleanup(ctx context.Context, ownerID, sessionID string) error {
 	return s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		session, err := getDemoSession(ctx, tx, sessionID)
+		session, owner, ownerRecord, err := getDemoSessionAndOwner(ctx, tx, ownerID, sessionID)
 		if err != nil {
-			return err
-		}
-		owner := new(demoOwnerRef)
-		ownerRecord := record.NewRecordWithData(globalKey(demoOwnersCollection, ownerID), owner)
-		capacity := new(demoCapacity)
-		capacityRecord := record.NewRecordWithData(globalKey(demoCapacityCollection, demoCapacityID), capacity)
-		// Read all three records before writing the completed resource receipt.
-		if err = tx.Get(ctx, ownerRecord); err != nil {
-			return err
-		}
-		if err = tx.Get(ctx, capacityRecord); err != nil && !record.IsNotFound(err) {
 			return err
 		}
 		if session.OwnerUserID != ownerID || owner.OperationSessionID != sessionID || session.UncertainResources || (session.State != demo4ovdb.SessionCleanupPending && session.State != demo4ovdb.SessionPending) {
 			return demo4ovdb.ErrBusy
 		}
-		session.State, session.CleanupError = demo4ovdb.SessionCleaned, ""
 		if owner.ActiveSessionID == sessionID {
 			owner.ActiveSessionID = ""
 		}
 		if owner.PendingSessionID == sessionID {
 			owner.PendingSessionID = ""
 		}
-		owner.OperationSessionID = ""
-		if capacity.Reservations < 1 {
-			return errors.New("demo capacity underflow")
-		}
-		capacity.Reservations--
-		if err = putDemoSession(ctx, tx, *session); err != nil {
-			return err
-		}
-		if err = tx.Set(ctx, ownerRecord); err != nil {
-			return err
-		}
-		return tx.Set(ctx, capacityRecord)
+		return completeDemoCleanup(ctx, tx, session, owner, ownerRecord)
 	})
 }
 
 func (s *DemoSessionStore) CompleteReplacementCleanup(ctx context.Context, ownerID, operationID, previousID string) error {
 	return s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		owner := new(demoOwnerRef)
-		ownerRecord := record.NewRecordWithData(globalKey(demoOwnersCollection, ownerID), owner)
-		operation, err := getDemoSession(ctx, tx, operationID)
+		operation, owner, ownerRecord, err := getDemoSessionAndOwner(ctx, tx, ownerID, operationID)
 		if err != nil {
 			return err
 		}
@@ -401,32 +298,31 @@ func (s *DemoSessionStore) CompleteReplacementCleanup(ctx context.Context, owner
 		if err != nil {
 			return err
 		}
-		capacity := new(demoCapacity)
-		capacityRecord := record.NewRecordWithData(globalKey(demoCapacityCollection, demoCapacityID), capacity)
-		// All documents are loaded before the first state transition write.
-		if err = tx.Get(ctx, ownerRecord); err != nil {
-			return err
-		}
-		if err = tx.Get(ctx, capacityRecord); err != nil && !record.IsNotFound(err) {
-			return err
-		}
 		if owner.OperationSessionID != operationID || operation.PreviousSessionID != previousID || previous.OwnerUserID != ownerID || previous.State != demo4ovdb.SessionCleanupPending {
 			return demo4ovdb.ErrBusy
 		}
-		if capacity.Reservations < 1 {
-			return errors.New("demo capacity underflow")
-		}
-		previous.State, previous.CleanupError = demo4ovdb.SessionCleaned, ""
-		owner.OperationSessionID = ""
-		capacity.Reservations--
-		if err = putDemoSession(ctx, tx, *previous); err != nil {
-			return err
-		}
-		if err = tx.Set(ctx, ownerRecord); err != nil {
-			return err
-		}
-		return tx.Set(ctx, capacityRecord)
+		return completeDemoCleanup(ctx, tx, previous, owner, ownerRecord)
 	})
+}
+
+// completeDemoCleanup finishes the owner's operation and returns the capacity of
+// the session. The capacity is read here, ahead of the first write.
+func completeDemoCleanup(ctx context.Context, tx dal.ReadwriteTransaction, session *demo4ovdb.Session, owner *demoOwnerRef, ownerRecord record.Record) error {
+	capacity := new(demoCapacity)
+	capacityRecord := record.NewRecordWithData(globalKey(demoCapacityCollection, demoCapacityID), capacity)
+	if err := tx.Get(ctx, capacityRecord); err != nil && !record.IsNotFound(err) {
+		return err
+	}
+	if capacity.Reservations < 1 {
+		return errors.New("demo capacity underflow")
+	}
+	session.State, session.CleanupError = demo4ovdb.SessionCleaned, ""
+	owner.OperationSessionID = ""
+	capacity.Reservations--
+	if err := putDemoState(ctx, tx, ownerRecord, session); err != nil {
+		return err
+	}
+	return tx.Set(ctx, capacityRecord)
 }
 
 func (s *DemoSessionStore) RecordCleanupFailure(ctx context.Context, ownerID, sessionID string, cleanupErr error) error {
@@ -434,12 +330,8 @@ func (s *DemoSessionStore) RecordCleanupFailure(ctx context.Context, ownerID, se
 		return nil
 	}
 	return s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		session, err := getDemoSession(ctx, tx, sessionID)
+		session, owner, _, err := getDemoSessionAndOwner(ctx, tx, ownerID, sessionID)
 		if err != nil {
-			return err
-		}
-		owner := new(demoOwnerRef)
-		if err = tx.Get(ctx, record.NewRecordWithData(globalKey(demoOwnersCollection, ownerID), owner)); err != nil {
 			return err
 		}
 		if session.OwnerUserID != ownerID || owner.OperationSessionID != sessionID {
@@ -472,14 +364,44 @@ func (s *DemoSessionStore) Expired(ctx context.Context, now time.Time, limit int
 			return nil, err
 		}
 		for _, item := range records {
-			stored, ok := item.Data().(*demoSessionRecord)
-			if !ok || stored == nil {
-				return nil, fmt.Errorf("invalid demo session query record %T", item.Data())
-			}
-			items = append(items, *sessionFromRecord(stored))
+			items = append(items, *sessionFromRecord(item.Data().(*demoSessionRecord)))
 		}
 	}
 	return items, nil
+}
+
+// provisions reports whether the session is the one that the owner is provisioning.
+func (owner *demoOwnerRef) provisions(session *demo4ovdb.Session) bool {
+	return session.OwnerUserID == owner.OwnerUserID && session.State == demo4ovdb.SessionPending &&
+		owner.OperationSessionID == session.ID && owner.PendingSessionID == session.ID
+}
+
+// getDemoSessionAndOwner reads a session with the coordination record of ownerID,
+// or of the owner of the session when ownerID is empty.
+func getDemoSessionAndOwner(ctx context.Context, tx dal.ReadSession, ownerID, sessionID string) (session *demo4ovdb.Session, owner *demoOwnerRef, ownerRecord record.Record, err error) {
+	if session, err = getDemoSession(ctx, tx, sessionID); err != nil {
+		return nil, nil, nil, err
+	}
+	owner = new(demoOwnerRef)
+	ownerRecord = record.NewRecordWithData(globalKey(demoOwnersCollection, cmp.Or(ownerID, session.OwnerUserID)), owner)
+	return session, owner, ownerRecord, tx.Get(ctx, ownerRecord)
+}
+
+// putDemoState writes sessions together with the coordination record of their owner.
+func putDemoState(ctx context.Context, tx dal.ReadwriteTransaction, ownerRecord record.Record, sessions ...*demo4ovdb.Session) error {
+	for _, session := range sessions {
+		if err := putDemoSession(ctx, tx, *session); err != nil {
+			return err
+		}
+	}
+	return tx.Set(ctx, ownerRecord)
+}
+
+func mapDemoSessionNotFound(err error) error {
+	if record.IsNotFound(err) {
+		return demo4ovdb.ErrNotFound
+	}
+	return err
 }
 
 func getDemoSession(ctx context.Context, getter dal.ReadSession, id string) (*demo4ovdb.Session, error) {

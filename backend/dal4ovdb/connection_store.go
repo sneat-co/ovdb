@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,15 +40,7 @@ func NewConnectionStore(db dal.DB) (*ConnectionStore, error) {
 }
 
 func (s *ConnectionStore) GetConnection(ctx context.Context, id string) (*connection4ovdb.Connection, error) {
-	connection := new(connection4ovdb.Connection)
-	r := record.NewRecordWithData(globalKey(connectionsCollection, id), connection)
-	if err := s.db.Get(ctx, r); err != nil {
-		if record.IsNotFound(err) {
-			return nil, connection4ovdb.ErrConnectionNotFound
-		}
-		return nil, err
-	}
-	return cloneConnection(connection), nil
+	return getConnection(ctx, s.db, id)
 }
 
 func (s *ConnectionStore) GetConnectionForSpace(ctx context.Context, applicationID, spaceID string) (*connection4ovdb.Connection, error) {
@@ -74,18 +67,14 @@ func GetConnectionForSpace(ctx context.Context, getter dal.ReadSession, applicat
 	if ref.ApplicationID != applicationID || ref.SpaceID != spaceID || strings.TrimSpace(ref.ConnectionID) == "" {
 		return nil, fmt.Errorf("invalid connection reference for Space: corrupt identity")
 	}
-	connection := new(connection4ovdb.Connection)
-	connectionRecord := record.NewRecordWithData(globalKey(connectionsCollection, ref.ConnectionID), connection)
-	if err := getter.Get(ctx, connectionRecord); err != nil {
-		if record.IsNotFound(err) {
-			return nil, connection4ovdb.ErrConnectionNotFound
-		}
+	connection, err := getConnection(ctx, getter, ref.ConnectionID)
+	if err != nil {
 		return nil, err
 	}
-	if connection.ID != ref.ConnectionID || connection.ApplicationID != applicationID || !containsString(connection.SpaceIDs, spaceID) {
+	if connection.ID != ref.ConnectionID || connection.ApplicationID != applicationID || !slices.Contains(connection.SpaceIDs, spaceID) {
 		return nil, fmt.Errorf("invalid connection reference for Space: corrupt connection identity")
 	}
-	return cloneConnection(connection), nil
+	return connection, nil
 }
 
 func (s *ConnectionStore) EnsureConnection(ctx context.Context, candidate *connection4ovdb.Connection) (connection *connection4ovdb.Connection, created bool, err error) {
@@ -97,7 +86,7 @@ func (s *ConnectionStore) EnsureConnection(ctx context.Context, candidate *conne
 	}
 	err = s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		created = false
-		existing, getErr := getConnectionTx(ctx, tx, candidate.ID)
+		existing, getErr := getConnection(ctx, tx, candidate.ID)
 		if errors.Is(getErr, connection4ovdb.ErrConnectionNotFound) {
 			created = true
 			connection = cloneConnection(candidate)
@@ -109,7 +98,7 @@ func (s *ConnectionStore) EnsureConnection(ctx context.Context, candidate *conne
 			}
 			connection = existing
 			for _, spaceID := range candidate.SpaceIDs {
-				if !containsString(connection.SpaceIDs, spaceID) {
+				if !slices.Contains(connection.SpaceIDs, spaceID) {
 					connection.SpaceIDs = append(connection.SpaceIDs, spaceID)
 				}
 			}
@@ -131,7 +120,7 @@ func (s *ConnectionStore) UpdateConnection(ctx context.Context, id string, updat
 		return nil, fmt.Errorf("connection id and update function are required")
 	}
 	err = s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		current, getErr := getConnectionTx(ctx, tx, id)
+		current, getErr := getConnection(ctx, tx, id)
 		if getErr != nil {
 			return getErr
 		}
@@ -147,17 +136,15 @@ func (s *ConnectionStore) UpdateConnection(ctx context.Context, id string, updat
 	return connection, err
 }
 
-func getConnectionTx(ctx context.Context, tx dal.ReadwriteTransaction, id string) (*connection4ovdb.Connection, error) {
+func getConnection(ctx context.Context, getter dal.ReadSession, id string) (*connection4ovdb.Connection, error) {
 	connection := new(connection4ovdb.Connection)
-	key := globalKey(connectionsCollection, id)
-	r := record.NewRecordWithData(key, connection)
-	if err := tx.Get(ctx, r); err != nil {
+	if err := getter.Get(ctx, record.NewRecordWithData(globalKey(connectionsCollection, id), connection)); err != nil {
 		if record.IsNotFound(err) {
 			return nil, connection4ovdb.ErrConnectionNotFound
 		}
 		return nil, err
 	}
-	return cloneConnection(connection), nil
+	return connection, nil
 }
 
 func putConnectionTx(ctx context.Context, tx dal.ReadwriteTransaction, connection *connection4ovdb.Connection) error {
@@ -211,15 +198,6 @@ func spaceConnectionRefID(applicationID, spaceID string) string {
 	identityBytes := []byte(identity)
 	digest := sha256.Sum256(identityBytes)
 	return hex.EncodeToString(digest[:])
-}
-
-func containsString(values []string, target string) bool {
-	for _, value := range values {
-		if value == target {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *ConnectionStore) CreateSession(ctx context.Context, session *connection4ovdb.Session) error {

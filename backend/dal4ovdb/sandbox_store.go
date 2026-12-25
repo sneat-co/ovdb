@@ -3,7 +3,6 @@ package dal4ovdb
 import (
 	"context"
 	"errors"
-	"fmt"
 	"reflect"
 	"time"
 
@@ -200,16 +199,11 @@ func (s *SandboxStore) BeginQuery(ctx context.Context, ownerID, id, leaseID stri
 		return errors.New("invalid sandbox query lease")
 	}
 	return s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		stored, err := getSandbox(ctx, tx, id)
+		stored, owner, ownerRef, err := getOwnedSandbox(ctx, tx, ownerID, id)
 		if err != nil {
 			return err
 		}
-		owner := new(sandboxOwnerRecord)
-		ownerRef := record.NewRecordWithData(globalKey(sandboxOwnersCollection, ownerID), owner)
-		if err = tx.Get(ctx, ownerRef); err != nil {
-			return err
-		}
-		if stored.OwnerUserID != ownerID || owner.SandboxID != id || stored.State != string(sandbox4ovdb.StateActive) {
+		if stored.State != string(sandbox4ovdb.StateActive) {
 			return sandbox4ovdb.ErrSandboxGone
 		}
 		if owner.QueryLeaseID != "" && owner.QueryLeaseUntil.After(now) {
@@ -242,16 +236,9 @@ func (s *SandboxStore) EndQuery(ctx context.Context, ownerID, id, leaseID string
 func (s *SandboxStore) BeginDelete(ctx context.Context, ownerID, id string) (sandbox4ovdb.Sandbox, error) {
 	var result sandbox4ovdb.Sandbox
 	err := s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		stored, err := getSandbox(ctx, tx, id)
+		stored, owner, _, err := getOwnedSandbox(ctx, tx, ownerID, id)
 		if err != nil {
 			return err
-		}
-		owner := new(sandboxOwnerRecord)
-		if err = tx.Get(ctx, record.NewRecordWithData(globalKey(sandboxOwnersCollection, ownerID), owner)); err != nil {
-			return err
-		}
-		if stored.OwnerUserID != ownerID || owner.SandboxID != id {
-			return sandbox4ovdb.ErrSandboxGone
 		}
 		if owner.QueryLeaseID != "" && owner.QueryLeaseUntil.After(time.Now().UTC()) {
 			return sandbox4ovdb.ErrSandboxBusy
@@ -332,11 +319,7 @@ func (s *SandboxStore) Expired(ctx context.Context, cutoff, initializationCutoff
 	}
 	result := make([]sandbox4ovdb.Sandbox, 0, len(items))
 	for _, item := range items {
-		stored, ok := item.Data().(*sandboxRecord)
-		if !ok || stored == nil {
-			return nil, fmt.Errorf("invalid sandbox query record %T", item.Data())
-		}
-		candidate := *sandboxFromRecord(stored)
+		candidate := *sandboxFromRecord(item.Data().(*sandboxRecord))
 		if sandbox4ovdb.ShouldExpire(candidate, cutoff, initializationCutoff) {
 			result = append(result, candidate)
 			if len(result) >= limit {
@@ -349,16 +332,9 @@ func (s *SandboxStore) Expired(ctx context.Context, cutoff, initializationCutoff
 
 func (s *SandboxStore) update(ctx context.Context, ownerID, id string, modify func(*sandboxRecord) error) error {
 	return s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		stored, err := getSandbox(ctx, tx, id)
+		stored, _, _, err := getOwnedSandbox(ctx, tx, ownerID, id)
 		if err != nil {
 			return err
-		}
-		owner := new(sandboxOwnerRecord)
-		if err = tx.Get(ctx, record.NewRecordWithData(globalKey(sandboxOwnersCollection, ownerID), owner)); err != nil {
-			return err
-		}
-		if stored.OwnerUserID != ownerID || owner.SandboxID != id {
-			return sandbox4ovdb.ErrSandboxGone
 		}
 		if err = modify(stored); err != nil {
 			return err
@@ -378,6 +354,20 @@ func (s *SandboxStore) updateByID(ctx context.Context, id string, modify func(*s
 		}
 		return tx.Set(ctx, record.NewRecordWithData(globalKey(sandboxCollection, id), stored))
 	})
+}
+
+// getOwnedSandbox reads a sandbox with the coordination record of its owner; it is
+// gone for anyone else.
+func getOwnedSandbox(ctx context.Context, tx dal.ReadSession, ownerID, id string) (stored *sandboxRecord, owner *sandboxOwnerRecord, ownerRef record.Record, err error) {
+	if stored, err = getSandbox(ctx, tx, id); err != nil {
+		return nil, nil, nil, err
+	}
+	owner = new(sandboxOwnerRecord)
+	ownerRef = record.NewRecordWithData(globalKey(sandboxOwnersCollection, ownerID), owner)
+	if err = tx.Get(ctx, ownerRef); err == nil && (stored.OwnerUserID != ownerID || owner.SandboxID != id) {
+		err = sandbox4ovdb.ErrSandboxGone
+	}
+	return stored, owner, ownerRef, err
 }
 
 func getSandbox(ctx context.Context, getter dal.ReadSession, id string) (*sandboxRecord, error) {

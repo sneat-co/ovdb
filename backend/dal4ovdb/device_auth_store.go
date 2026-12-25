@@ -87,27 +87,26 @@ func (s *DeviceAuthStore) DecideAuthorization(
 	userCodeLookupID, userID string,
 	decision deviceauth4ovdb.Decision,
 	now time.Time,
-) (resultErr error) {
+) error {
+	var expired bool
 	err := s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		expired = false
 		ref := new(deviceauth4ovdb.UserCodeRef)
-		if getErr := tx.Get(ctx, record.NewRecordWithData(userCodeKey(userCodeLookupID), ref)); getErr != nil {
-			resultErr = mapDeviceAuthorizationNotFound(getErr)
-			return nil
+		if err := tx.Get(ctx, record.NewRecordWithData(userCodeKey(userCodeLookupID), ref)); err != nil {
+			return mapDeviceAuthorizationNotFound(err)
 		}
 		authorization := new(deviceauth4ovdb.Authorization)
 		authorizationRecord := record.NewRecordWithData(authorizationKey(ref.AuthorizationID), authorization)
-		if getErr := tx.Get(ctx, authorizationRecord); getErr != nil {
-			resultErr = mapDeviceAuthorizationNotFound(getErr)
-			return nil
+		if err := tx.Get(ctx, authorizationRecord); err != nil {
+			return mapDeviceAuthorizationNotFound(err)
 		}
 		if !now.Before(authorization.ExpiresAt) || authorization.Status == deviceauth4ovdb.AuthorizationExpired {
 			authorization.Status = deviceauth4ovdb.AuthorizationExpired
-			resultErr = deviceauth4ovdb.ErrAuthorizationExpired
+			expired = true // reported once the status is stored
 			return tx.Set(ctx, authorizationRecord)
 		}
 		if authorization.Status != deviceauth4ovdb.AuthorizationPending {
-			resultErr = deviceauth4ovdb.ErrAuthorizationDecided
-			return nil
+			return deviceauth4ovdb.ErrAuthorizationDecided
 		}
 		authorization.UserID = userID
 		authorization.DecidedAt = timePointer(now)
@@ -118,10 +117,10 @@ func (s *DeviceAuthStore) DecideAuthorization(
 		}
 		return tx.Set(ctx, authorizationRecord)
 	})
-	if err != nil {
-		return err
+	if err == nil && expired {
+		return deviceauth4ovdb.ErrAuthorizationExpired
 	}
-	return resultErr
+	return err
 }
 
 func (s *DeviceAuthStore) ExchangeAuthorization(
@@ -130,8 +129,9 @@ func (s *DeviceAuthStore) ExchangeAuthorization(
 	token *deviceauth4ovdb.AccessToken,
 	now time.Time,
 ) (result deviceauth4ovdb.ExchangeResult, err error) {
-	result.Outcome = deviceauth4ovdb.ExchangeInvalid
 	err = s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		// A retry must not return the token that an earlier attempt was to issue.
+		result = deviceauth4ovdb.ExchangeResult{Outcome: deviceauth4ovdb.ExchangeInvalid}
 		authorization := new(deviceauth4ovdb.Authorization)
 		authorizationRecord := record.NewRecordWithData(authorizationKey(authorizationID), authorization)
 		if getErr := tx.Get(ctx, authorizationRecord); getErr != nil {
@@ -255,92 +255,77 @@ func (s *DeviceAuthStore) queryAccessTokens(ctx context.Context, field string, v
 	}
 	items := make([]deviceauth4ovdb.StoredAccessToken, 0, len(records))
 	for _, item := range records {
-		id, ok := item.Key().ID.(string)
-		if !ok || id == "" {
-			return nil, errors.New("stored access token has an invalid record identity")
-		}
-		token, ok := item.Data().(*deviceauth4ovdb.AccessToken)
-		if !ok || token == nil {
-			return nil, errors.New("stored access token has invalid data")
-		}
+		token := item.Data().(*deviceauth4ovdb.AccessToken)
 		if err := token.Validate(); err != nil {
 			return nil, fmt.Errorf("invalid stored access token: %w", err)
 		}
-		items = append(items, deviceauth4ovdb.StoredAccessToken{ID: id, Token: cloneAccessToken(token)})
+		items = append(items, deviceauth4ovdb.StoredAccessToken{ID: item.Key().ID.(string), Token: cloneAccessToken(token)})
 	}
 	return items, nil
 }
 
 func (s *DeviceAuthStore) RevokeAccessToken(ctx context.Context, accessTokenID string, now time.Time) error {
+	err := s.updateAccessToken(ctx, accessTokenID, func(token *deviceauth4ovdb.AccessToken) (bool, error) {
+		return revoke(token, now), nil
+	})
+	if record.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+func (s *DeviceAuthStore) RevokeAccessTokenForUser(ctx context.Context, accessTokenID, userID string, now time.Time) error {
+	if accessTokenID == "" || userID == "" {
+		return deviceauth4ovdb.ErrAuthorizedDeviceNotFound
+	}
+	err := s.updateAccessToken(ctx, accessTokenID, func(token *deviceauth4ovdb.AccessToken) (bool, error) {
+		if token.UserID != userID {
+			return false, deviceauth4ovdb.ErrAuthorizedDeviceNotFound
+		}
+		return revoke(token, now), nil
+	})
+	if record.IsNotFound(err) {
+		return deviceauth4ovdb.ErrAuthorizedDeviceNotFound
+	}
+	return err
+}
+
+func (s *DeviceAuthStore) TouchAccessToken(ctx context.Context, accessTokenID string, now time.Time) error {
+	err := s.updateAccessToken(ctx, accessTokenID, func(token *deviceauth4ovdb.AccessToken) (bool, error) {
+		if token.RevokedAt != nil || !now.Before(token.ExpiresAt) {
+			return false, deviceauth4ovdb.ErrInvalidToken
+		}
+		token.LastUsedAt = timePointer(now)
+		return true, nil
+	})
+	if record.IsNotFound(err) {
+		return deviceauth4ovdb.ErrInvalidToken
+	}
+	return err
+}
+
+// revoke marks the token revoked, keeping the time of an earlier revocation.
+func revoke(token *deviceauth4ovdb.AccessToken, now time.Time) (changed bool) {
+	if token.RevokedAt != nil {
+		return false
+	}
+	token.RevokedAt = timePointer(now)
+	return true
+}
+
+// updateAccessToken stores the token when change reports that it was changed.
+func (s *DeviceAuthStore) updateAccessToken(ctx context.Context, accessTokenID string, change func(token *deviceauth4ovdb.AccessToken) (changed bool, err error)) error {
 	return s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		token := new(deviceauth4ovdb.AccessToken)
 		tokenRecord := record.NewRecordWithData(accessTokenKey(accessTokenID), token)
 		if err := tx.Get(ctx, tokenRecord); err != nil {
-			if record.IsNotFound(err) {
-				return nil
-			}
 			return err
 		}
-		if token.RevokedAt == nil {
-			token.RevokedAt = timePointer(now)
-			return tx.Set(ctx, tokenRecord)
+		if changed, err := change(token); err != nil || !changed {
+			return err
 		}
-		return nil
-	})
-}
-
-func (s *DeviceAuthStore) RevokeAccessTokenForUser(ctx context.Context, accessTokenID, userID string, now time.Time) (resultErr error) {
-	if accessTokenID == "" || userID == "" {
-		return deviceauth4ovdb.ErrAuthorizedDeviceNotFound
-	}
-	err := s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		token := new(deviceauth4ovdb.AccessToken)
-		tokenRecord := record.NewRecordWithData(accessTokenKey(accessTokenID), token)
-		if getErr := tx.Get(ctx, tokenRecord); getErr != nil {
-			if record.IsNotFound(getErr) {
-				resultErr = deviceauth4ovdb.ErrAuthorizedDeviceNotFound
-				return nil
-			}
-			return getErr
-		}
-		if token.UserID != userID {
-			resultErr = deviceauth4ovdb.ErrAuthorizedDeviceNotFound
-			return nil
-		}
-		if token.RevokedAt == nil {
-			token.RevokedAt = timePointer(now)
-			return tx.Set(ctx, tokenRecord)
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	return resultErr
-}
-
-func (s *DeviceAuthStore) TouchAccessToken(ctx context.Context, accessTokenID string, now time.Time) (resultErr error) {
-	err := s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		token := new(deviceauth4ovdb.AccessToken)
-		tokenRecord := record.NewRecordWithData(accessTokenKey(accessTokenID), token)
-		if getErr := tx.Get(ctx, tokenRecord); getErr != nil {
-			if record.IsNotFound(getErr) {
-				resultErr = deviceauth4ovdb.ErrInvalidToken
-				return nil
-			}
-			return getErr
-		}
-		if token.RevokedAt != nil || !now.Before(token.ExpiresAt) {
-			resultErr = deviceauth4ovdb.ErrInvalidToken
-			return nil
-		}
-		token.LastUsedAt = timePointer(now)
 		return tx.Set(ctx, tokenRecord)
 	})
-	if err != nil {
-		return err
-	}
-	return resultErr
 }
 
 func authorizationKey(id string) *record.Key {
