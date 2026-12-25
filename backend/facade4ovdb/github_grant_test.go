@@ -216,7 +216,6 @@ func TestSetGitHubGrant_updatesExistingGrant(t *testing.T) {
 func TestSetGitHubGrant_rejectsNonAdmin(t *testing.T) {
 	tx := &fakeTx{}
 	mockWorkers(t, tx)
-	mockVerify(t, nil)
 
 	_, err := SetGitHubGrant(ctxWithUser(plainUserID), SetGitHubGrantRequest{
 		SpaceRequest:   dto4spaceus.SpaceRequest{SpaceID: testSpaceID},
@@ -297,6 +296,20 @@ func TestSetGitHubGrant_verificationFailureBlocksWrite(t *testing.T) {
 	}
 }
 
+// A non-admin is refused before their code is spent on a check.
+func TestSetGitHubGrant_nonAdminSkipsVerification(t *testing.T) {
+	mockWorkers(t, &fakeTx{})
+	capture := mockVerify(t, nil)
+	_, err := SetGitHubGrant(ctxWithUser(plainUserID), SetGitHubGrantRequest{
+		SpaceRequest:   dto4spaceus.SpaceRequest{SpaceID: testSpaceID},
+		InstallationID: 42,
+		Repo:           "owner/repo",
+	})
+	if !errors.Is(err, facade.ErrForbidden) || capture.called {
+		t.Fatalf("want ErrForbidden before verification, got err=%v, verified=%v", err, capture.called)
+	}
+}
+
 // The check must receive exactly the client-supplied installationID, repo and code,
 // and on success the grant is written.
 func TestSetGitHubGrant_verificationReceivesRequestAndPassesThrough(t *testing.T) {
@@ -321,8 +334,8 @@ func TestSetGitHubGrant_verificationReceivesRequestAndPassesThrough(t *testing.T
 	}
 }
 
-// Verification runs BEFORE the admin check / worker, but an invalid request is still
-// rejected before verification (no external call for malformed input).
+// An invalid request is rejected before verification (no external call for malformed
+// input).
 func TestSetGitHubGrant_invalidRequestSkipsVerification(t *testing.T) {
 	tx := &fakeTx{}
 	mockWorkers(t, tx)

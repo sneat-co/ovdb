@@ -88,6 +88,12 @@ func SetGitHubGrant(ctx facade.ContextWithUser, request SetGitHubGrantRequest) (
 		return response, err
 	}
 
+	// Admins only, before the check below: its refusals name the operator's settings.
+	// The transaction checks again, so that the write cannot outlive the role.
+	if err = requireSpaceAdmin(ctx, request.SpaceRequest, ctx.User().GetUserID()); err != nil {
+		return response, err
+	}
+
 	// Anti-confused-deputy (Decision 2): prove the caller actually controls the
 	// client-supplied installationID (and repo) BEFORE writing the grant, so user A
 	// cannot bind their space to user B's installation. This is a network call, kept

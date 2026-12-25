@@ -2,6 +2,7 @@ package facade4ovdb
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -105,12 +106,70 @@ type namedDB struct{ dal.DB }
 
 func (namedDB) Adapter() dal.Adapter { return dal.NewAdapter("test", "v0") }
 
+func ctxWithNamedDB(userID string) facade.ContextWithUser {
+	return facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), namedDB{}), userID)
+}
+
 // The connection flow of the Sneat app gives the same reason before it sends
 // the user to GitHub.
 func TestStartGitHubConnection_refusesWhenControlCannotBeChecked(t *testing.T) {
 	setOAuthEnv(t, "", "")
 	mockWorkers(t, new(fakeTx))
-	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), namedDB{}), adminUserID)
-	_, err := StartGitHubConnection(ctx, dto4spaceus.SpaceRequest{SpaceID: testSpaceID})
+	_, err := StartGitHubConnection(ctxWithNamedDB(adminUserID), dto4spaceus.SpaceRequest{SpaceID: testSpaceID})
 	assertNamesMissingSettings(t, err)
+}
+
+// Refreshing a connection needs the same settings, so the text must fit a
+// repository that is connected already.
+func TestRefreshGitHubConnection_reasonFitsExistingConnection(t *testing.T) {
+	setOAuthEnv(t, "", "")
+	mockWorkers(t, new(fakeTx))
+	_, err := RefreshGitHubConnection(ctxWithNamedDB(adminUserID), RefreshGitHubConnectionRequest{
+		SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: testSpaceID}, ConnectionID: "connection-1",
+	})
+	assertNamesMissingSettings(t, err)
+	if strings.Contains(err.Error(), "cannot connect") {
+		t.Errorf("the reason speaks of a new connection only: %q", err)
+	}
+}
+
+// Whoever is not known to be a Space admin must not learn the setting names. The
+// callback request carries no space, so completing never shows them.
+func TestGitHubSettingNames_areShownToAdminsOnly(t *testing.T) {
+	for envName, env := range map[string][2]string{"none": {"", ""}, "id only": {"id", ""}} {
+		for name, call := range map[string]func() error{
+			"set grant": func() error {
+				_, err := SetGitHubGrant(ctxWithNamedDB(plainUserID), SetGitHubGrantRequest{
+					SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: testSpaceID}, InstallationID: 42, Repo: "owner/repo", Code: "code",
+				})
+				return err
+			},
+			"start": func() error {
+				_, err := StartGitHubConnection(ctxWithNamedDB(plainUserID), dto4spaceus.SpaceRequest{SpaceID: testSpaceID})
+				return err
+			},
+			"refresh": func() error {
+				_, err := RefreshGitHubConnection(ctxWithNamedDB(plainUserID), RefreshGitHubConnectionRequest{
+					SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: testSpaceID}, ConnectionID: "connection-1",
+				})
+				return err
+			},
+			"complete": func() error {
+				_, err := CompleteGitHubConnection(ctxWithNamedDB(plainUserID), CompleteGitHubConnectionRequest{State: "s", Code: "c"})
+				return err
+			},
+		} {
+			t.Run(name+"/"+envName, func(t *testing.T) {
+				setOAuthEnv(t, env[0], env[1])
+				mockWorkers(t, new(fakeTx))
+				err := call()
+				if err == nil || strings.Contains(err.Error(), "OVDB_GITHUB") {
+					t.Fatalf("want a refusal without setting names, got: %v", err)
+				}
+				if name != "complete" && !errors.Is(err, facade.ErrForbidden) {
+					t.Errorf("want ErrForbidden, got: %v", err)
+				}
+			})
+		}
+	}
 }

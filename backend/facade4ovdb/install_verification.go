@@ -20,10 +20,11 @@ import (
 	"github.com/sneat-co/sneat-go-core/facade"
 )
 
-// errInstallationCheckNotConfigured refuses a new GitHub connection on a host
-// without the OAuth client credentials. Clients see the text.
-var errInstallationCheckNotConfigured = fmt.Errorf("cannot connect a GitHub repository: this server cannot check who controls "+
-	"the GitHub App installation because %s and %s are not set; trying again will not help until the server operator sets both",
+// errInstallationCheckNotConfigured is the refusal of a host without the OAuth
+// client credentials, to connect a repository and to refresh a connection. Space
+// admins see the text; do not return it to anyone else.
+var errInstallationCheckNotConfigured = fmt.Errorf("GitHub repository connections are not available: this server cannot check who controls "+
+	"a GitHub App installation because %s and %s are not set; trying again will not help until the server operator sets both",
 	const4ovdb.EnvGitHubOAuthClientID, const4ovdb.EnvGitHubOAuthClientSecret)
 
 func defaultVerifyInstallationControl(ctx context.Context, code string, installationID int64, repo string) error {

@@ -15,6 +15,7 @@ require (
 	github.com/sneat-co/sneat-core-modules v0.132.1
 	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261128103951-7adf1035b7e6
 	github.com/sneat-co/sneat-go-core v0.86.0
+	github.com/strongo/logus v0.4.9
 	github.com/strongo/strongoapp v0.31.74
 	github.com/strongo/validation v0.0.19
 	google.golang.org/genproto v0.0.0-20261110000943-09e21b237f2c
@@ -52,7 +53,6 @@ require (
 	github.com/strongo/analytics v0.2.13 // indirect
 	github.com/strongo/decimal v0.1.2 // indirect
 	github.com/strongo/delaying v0.2.11 // indirect
-	github.com/strongo/logus v0.4.9 // indirect
 	github.com/strongo/random v0.0.3 // indirect
 	github.com/strongo/slice v0.3.15 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
