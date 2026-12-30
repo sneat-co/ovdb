@@ -293,9 +293,13 @@ func (s *Saver) runFull(ctx context.Context, db dal.DB, grant *dbo4ovdb.GitHubGr
 		}
 
 		if !nextCur.Started {
-			if it, found := pendingByPath[WildcardPath]; found {
-				nextCur.StarVersion = it.rec.Version
+			// Read the marker by its key: the list above is limited, and a marker that is
+			// missed here is never removed and starts one full save after another.
+			version, _, err := readPendingVersion(ctx, db, spaceID, WildcardPath)
+			if err != nil {
+				return err
 			}
+			nextCur.StarVersion = version
 			if it, found := pendingByPath[""]; found {
 				covered = append(covered, it)
 			}

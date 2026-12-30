@@ -1793,6 +1793,10 @@ func TestWildcardRunSavesEverythingAndRetriesAsNormalRun(t *testing.T) {
 		if err := saver.Run(context.Background(), it.task); err != nil {
 			t.Fatal(err)
 		}
+		if pending := listPending(t, db, "fam1"); len(pending) != 0 {
+			t.Fatalf("the marker is still there: %+v", pending)
+		}
+		repo.onHead = func() { t.Error("nothing waits any more, so GitHub must not be called") }
 	}
 	if _, ok := repo.file("sneat/spaces/fam1/listus/lists/old.yaml"); !ok {
 		t.Fatalf("the record from before connecting was not saved: %v", repo.allPaths())
@@ -1802,6 +1806,53 @@ func TestWildcardRunSavesEverythingAndRetriesAsNormalRun(t *testing.T) {
 	}
 	if got := q.snapshot(); len(got) != 0 {
 		t.Fatalf("queued %+v, want nothing", got)
+	}
+}
+
+// More records can wait than one batch reads. The marker must still be found and
+// removed, or it would start full saves for ever.
+func TestWildcardIsRemovedBehindManyWaitingRecords(t *testing.T) {
+	repo := newFakeRepo(42, 1001)
+	db, q, _, saver, now := newTestHarness(t, repo)
+	putGrant(t, db, "fam1", dbo4ovdb.GitHubGrantDbo{
+		Status: dbo4ovdb.GitHubGrantStatusActive, AutoSave: true, RepositoryID: 42, OwnerID: 1001,
+	})
+	putRecord(t, db, nil, "fam1", "", map[string]any{"type": "family", "title": "Smiths"})
+	star := PendingKey("fam1", WildcardPath)
+	if err := db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		// Records deleted long ago whose markers all sort before the wildcard.
+		for i, before := 0, 0; before <= maxFullPendingReads; i++ {
+			path := fmt.Sprintf("listus/lists/gone%05d", i)
+			key := PendingKey("fam1", path)
+			if key.ID.(string) >= star.ID.(string) {
+				continue
+			}
+			before++
+			if err := tx.Set(ctx, record.NewRecordWithData(key, &PendingRecord{Path: path, Version: "v", ChangedAt: baseNow})); err != nil {
+				return err
+			}
+		}
+		return tx.Set(ctx, record.NewRecordWithData(star, &PendingRecord{Path: WildcardPath, Version: "star", ChangedAt: baseNow}))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	task := Task{SpaceID: "fam1"}
+	for runs := 1; ; runs++ {
+		if runs > 10 {
+			t.Fatal("saving does not end")
+		}
+		if err := saver.Run(context.Background(), task); err != nil {
+			t.Fatal(err)
+		}
+		next, ok := q.pop()
+		if !ok {
+			break
+		}
+		task = next.task
+		*now = now.Add(minCommitInterval)
+	}
+	if pending := listPending(t, db, "fam1"); len(pending) != 0 {
+		t.Fatalf("%d records still wait", len(pending))
 	}
 }
 
