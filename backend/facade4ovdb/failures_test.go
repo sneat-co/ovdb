@@ -63,33 +63,29 @@ func testSpace(userID string) dbo4spaceus.SpaceEntry {
 	return space
 }
 
-// allowAnyInstallation makes the caller control every GitHub App installation.
-func allowAnyInstallation(t *testing.T) {
-	original := verifyInstallationControl
-	t.Cleanup(func() { verifyInstallationControl = original })
-	verifyInstallationControl = func(context.Context, string, int64, string) error { return nil }
-}
-
 func TestGrantsReportStorageFailures(t *testing.T) {
 	mockSpaceMembershipResolver(t)
-	allowAnyInstallation(t)
 	space := dto4spaceus.SpaceRequest{SpaceID: testSpaceID}
 	type run = func(ctx facade.ContextWithUser) error
 	setServer := func(ctx facade.ContextWithUser) error {
 		_, err := SetServerGrant(ctx, SetServerGrantRequest{SpaceRequest: space, HostURL: "https://vault.example/", DatabaseID: "db"})
 		return err
 	}
-	setGitHub := func(ctx facade.ContextWithUser) error {
-		_, err := SetGitHubGrant(ctx, SetGitHubGrantRequest{SpaceRequest: space, InstallationID: 1, Repo: "octo/vault"})
-		return err
+	seedGitHub := func(ctx facade.ContextWithUser) error {
+		db, err := facade.GetSneatDB(ctx)
+		if err != nil {
+			return err
+		}
+		g := existingGrant()
+		entry := dal4ovdb.NewGitHubGrantEntryWithData(testSpaceID, &g)
+		return setCatalogueTestRecord(ctx, db, entry.Record)
 	}
 	for name, tc := range map[string]struct{ seed, run run }{
 		"set server":    {nil, setServer},
-		"set GitHub":    {nil, setGitHub},
 		"get server":    {setServer, func(ctx facade.ContextWithUser) error { _, err := GetServerGrant(ctx, space); return err }},
-		"get GitHub":    {setGitHub, func(ctx facade.ContextWithUser) error { _, err := GetGitHubGrant(ctx, space); return err }},
+		"get GitHub":    {seedGitHub, func(ctx facade.ContextWithUser) error { _, err := GetGitHubGrant(ctx, space); return err }},
 		"revoke server": {setServer, func(ctx facade.ContextWithUser) error { _, err := RevokeServerGrant(ctx, space); return err }},
-		"revoke GitHub": {setGitHub, func(ctx facade.ContextWithUser) error { _, err := RevokeGitHubGrant(ctx, space); return err }},
+		"revoke GitHub": {seedGitHub, func(ctx facade.ContextWithUser) error { _, err := RevokeGitHubGrant(ctx, space); return err }},
 		"credentials": {nil, func(ctx facade.ContextWithUser) error {
 			if err := DeleteUserOvdbCredentials(ctx, DeleteUserOvdbCredentialsRequest{SpaceID: testSpaceID}); err != nil {
 				return fmt.Errorf("delete what is not there: %w", err)
@@ -121,12 +117,9 @@ func TestGrantsReportStorageFailures(t *testing.T) {
 }
 
 func TestInvalidGrantIsNotSaved(t *testing.T) {
-	stored := existingGrant()
-	stored.CreatedBy = ""
-	tx := &fakeTx{grantExists: true, grantData: stored}
-	mockWorkers(t, tx)
-	allowAnyInstallation(t)
-	_, err := SetGitHubGrant(ctxWithUser(adminUserID), SetGitHubGrantRequest{SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: testSpaceID}, InstallationID: 1, Repo: "octo/vault"})
+	tx := &fakeServerTx{serverGrantExists: true}
+	mockServerWorkers(t, tx)
+	_, err := SetServerGrant(ctxWithUser(adminUserID), SetServerGrantRequest{SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: testSpaceID}, HostURL: "https://vault.example/", DatabaseID: "db"})
 	if err == nil || !strings.Contains(err.Error(), "createdBy") || len(tx.setRecords) != 0 {
 		t.Errorf("saved %d records, %v", len(tx.setRecords), err)
 	}
@@ -223,39 +216,6 @@ func TestMigrationFailures(t *testing.T) {
 	}
 	if newSpaceReader(sneatcoretesting.NewInMemoryTestDB()) == nil {
 		t.Error("no reader of a space")
-	}
-}
-
-type verifierFunc func(code string, installationID int64, repo string) error
-
-func (f verifierFunc) VerifyUserControlsInstallation(_ context.Context, code string, installationID int64, repo string) error {
-	return f(code, installationID, repo)
-}
-
-func TestInstallationIsVerifiedOnceConfigured(t *testing.T) {
-	t.Setenv(const4ovdb.EnvGitHubOAuthClientID, "id")
-	t.Setenv(const4ovdb.EnvGitHubOAuthClientSecret, "")
-	if err := defaultVerifyInstallationControl(t.Context(), "code", 1, "octo/vault"); err == nil {
-		t.Error("a half configured verification was skipped")
-	}
-	t.Setenv(const4ovdb.EnvGitHubOAuthClientSecret, "secret")
-	if err := defaultVerifyInstallationControl(t.Context(), "", 1, "octo/vault"); !errors.Is(err, facade.ErrBadRequest) {
-		t.Errorf("without a code: %v", err)
-	}
-	for _, tc := range []struct{ got, want error }{
-		{nil, nil},
-		{fmt.Errorf("%w: 1", token4ovdb.ErrInstallationNotControlled), facade.ErrForbidden},
-		{errTest, errTest},
-	} {
-		verifier := verifierFunc(func(code string, installationID int64, repo string) error {
-			if code != "code" || installationID != 1 || repo != "octo/vault" {
-				t.Errorf("verified %q, %d, %q", code, installationID, repo)
-			}
-			return tc.got
-		})
-		if err := verifyInstallation(t.Context(), verifier, "code", 1, "octo/vault"); !errors.Is(err, tc.want) {
-			t.Errorf("verification %v = %v", tc.got, err)
-		}
 	}
 }
 

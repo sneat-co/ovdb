@@ -47,8 +47,15 @@ func RegisterHttpRoutes(handle extension.HTTPHandleFunc) {
 	handle(http.MethodPost, "/v0/ovdb/github_export/start", httpPostStartGitHubExport)
 	handle(http.MethodPost, "/v0/ovdb/github_export/status", httpPostRefreshGitHubExport)
 
+	// Automatic saving of a Space to a private GitHub repository.
+	handle(http.MethodGet, "/v0/ovdb/repo_saving", httpGetRepoSaving)
+	handle(http.MethodPost, "/v0/ovdb/start_repo_saving", httpPostStartRepoSaving)
+	handle(http.MethodPost, "/v0/ovdb/complete_repo_sign_in", httpPostCompleteRepoSignIn)
+	handle(http.MethodGet, "/v0/ovdb/repo_choices", httpGetRepoChoices)
+	handle(http.MethodPost, "/v0/ovdb/choose_repo", httpPostChooseRepo)
+	handle(http.MethodPost, "/v0/ovdb/stop_repo_saving", httpPostStopRepoSaving)
+
 	// Endpoints for managing the GitHub access grant of a space (space admins only)
-	handle(http.MethodPost, "/v0/ovdb/set_github_grant", httpPostSetGitHubGrant)
 	handle(http.MethodGet, "/v0/ovdb/github_grant", httpGetGitHubGrant)
 	handle(http.MethodPost, "/v0/ovdb/revoke_github_grant", httpPostRevokeGitHubGrant)
 

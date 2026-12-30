@@ -3,50 +3,13 @@ package facade4ovdb
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/ovdb/backend/dbo4ovdb"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
-	"github.com/strongo/validation"
 )
-
-// DefaultBranch is used when a grant request does not specify a branch.
-const DefaultBranch = "main"
-
-// SetGitHubGrantRequest binds a space to a GitHub repo through a GitHub App installation.
-type SetGitHubGrantRequest struct {
-	dto4spaceus.SpaceRequest
-	// InstallationID is the GitHub App installation ID.
-	InstallationID int64 `json:"installationID"`
-	// Repo is the GitHub repository in "owner/name" format.
-	Repo string `json:"repo"`
-	// Branch is the branch the backend is allowed to write to. Default: "main".
-	Branch string `json:"branch,omitempty"`
-	// Code is the OAuth code from the GitHub App install callback. It is exchanged
-	// for a user-to-server token to prove the caller controls the claimed
-	// InstallationID + Repo (anti-confused-deputy check, Decision 2). Required.
-	Code string `json:"code,omitempty"`
-}
-
-// Validate returns an error if the request is not valid.
-func (v SetGitHubGrantRequest) Validate() error {
-	if err := v.SpaceRequest.Validate(); err != nil {
-		return err
-	}
-	if v.InstallationID <= 0 {
-		return validation.NewErrBadRequestFieldValue("installationID", fmt.Sprintf("must be a positive integer, got: %d", v.InstallationID))
-	}
-	if err := dbo4ovdb.ValidateRepo(v.Repo); err != nil {
-		return err
-	}
-	if branch := strings.TrimSpace(v.Branch); branch != v.Branch {
-		return validation.NewErrBadRequestFieldValue("branch", "must not have leading or trailing spaces")
-	}
-	return nil
-}
 
 // GitHubGrantResponse is returned by grant endpoints.
 // Grant is nil if the space has no GitHub grant.
@@ -76,40 +39,6 @@ func checkUserIsSpaceAdmin(ctx context.Context, tx dal.ReadSession, spaceID core
 		return fmt.Errorf("%w: only space admins can manage the OVDB GitHub grant", facade.ErrForbidden)
 	}
 	return nil
-}
-
-// SetGitHubGrant creates or updates the GitHub grant of a space. Admins only.
-func SetGitHubGrant(ctx facade.ContextWithUser, request SetGitHubGrantRequest) (response GitHubGrantResponse, err error) {
-	if err = request.Validate(); err != nil {
-		return response, err
-	}
-
-	// Admins only, before the check below: its refusals name the operator's settings.
-	// The transaction checks again, so that the write cannot outlive the role.
-	if err = requireSpaceAdmin(ctx, request.SpaceRequest, ctx.User().GetUserID()); err != nil {
-		return response, err
-	}
-
-	// Anti-confused-deputy (Decision 2): prove the caller actually controls the
-	// client-supplied installationID (and repo) BEFORE writing the grant, so user A
-	// cannot bind their space to user B's installation. This is a network call, kept
-	// OUTSIDE the Firestore transaction below. Without the GitHub App OAuth client
-	// credentials nothing can be proved, so the grant is refused.
-	if err = verifyInstallationControl(ctx, request.Code, request.InstallationID, request.Repo); err != nil {
-		return response, err
-	}
-
-	branch := request.Branch
-	if branch == "" {
-		branch = DefaultBranch
-	}
-
-	response.Grant, err = gitHubGrants.set(ctx, request.SpaceRequest, func(grant *dbo4ovdb.GitHubGrantDbo) {
-		grant.InstallationID = request.InstallationID
-		grant.Repo = request.Repo
-		grant.Branch = branch
-	})
-	return response, err
 }
 
 // GetGitHubGrant returns the GitHub grant of a space, or a nil grant if none. Admins only.

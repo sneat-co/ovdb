@@ -108,6 +108,37 @@ func TestProvider_Token_doesNotBreakGrantOnTransientError(t *testing.T) {
 	}
 }
 
+func TestProvider_Token_doesNotBreakGrantOnRateLimit403(t *testing.T) {
+	db := &rwFakeDB{grant: activeGrant()}
+	mockDB(t, db)
+	_, pemKey := generateTestKey(t)
+	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			rec.Header().Set("Retry-After", "60")
+			rec.WriteHeader(http.StatusForbidden)
+			_, _ = rec.WriteString(`{"message":"You have exceeded a secondary rate limit"}`)
+			resp := rec.Result()
+			resp.Request = r
+			return resp, nil
+		}),
+	}
+	minter, err := NewMinter("31337", pemKey, WithAPIBaseURL("https://api.github.test"), WithHTTPClient(client), WithNow(func() time.Time { return now }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := minter.Provider("space1").Token(context.Background()); err == nil {
+		t.Fatal("expected error on 403 rate limit")
+	}
+	if db.txRan {
+		t.Error("a 403 rate limit while minting a token must NOT flip the grant to broken")
+	}
+	if db.grant.Status != dbo4ovdb.GitHubGrantStatusActive {
+		t.Errorf("expected grant to stay active, got %q", db.grant.Status)
+	}
+}
+
 func TestMarkGrantBroken_leavesRevokedGrantUntouched(t *testing.T) {
 	revoked := activeGrant()
 	revoked.Status = dbo4ovdb.GitHubGrantStatusRevoked

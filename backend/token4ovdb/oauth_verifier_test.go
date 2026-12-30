@@ -326,3 +326,182 @@ func TestVerifyUserControlsInstallation(t *testing.T) {
 		}
 	})
 }
+
+type verifierRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f verifierRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func newInMemoryVerifier(t *testing.T, handler http.Handler) *InstallationVerifier {
+	t.Helper()
+	client := &http.Client{
+		Transport: verifierRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, r)
+			resp := rec.Result()
+			resp.Request = r
+			return resp, nil
+		}),
+	}
+	v, err := NewInstallationVerifier("client-id", "client-secret",
+		WithVerifierOAuthBaseURL("https://github.test"),
+		WithVerifierAPIBaseURL("https://api.github.test"),
+		WithVerifierHTTPClient(client),
+	)
+	if err != nil {
+		t.Fatalf("NewInstallationVerifier: %v", err)
+	}
+	return v
+}
+
+func TestInspectUserAuthorization(t *testing.T) {
+	const secretToken = "ghu_secret_never_leak_12345"
+
+	t.Run("happy_path_multiple_installations_and_pages", func(t *testing.T) {
+		mux := http.NewServeMux()
+		mux.HandleFunc("/login/oauth/access_token", func(w http.ResponseWriter, r *http.Request) {
+			_, _ = fmt.Fprintf(w, `{"access_token":%q,"token_type":"bearer"}`, secretToken)
+		})
+		mux.HandleFunc("/user", func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer "+secretToken {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = fmt.Fprint(w, `{"id":9001,"login":"alice"}`)
+		})
+		mux.HandleFunc("/user/installations", func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer "+secretToken {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = fmt.Fprint(w, `{"installations":[`+
+				`{"id":10,"account":{"login":"alice","type":"User"}},`+
+				`{"id":20,"account":{"login":"acme","type":"Organization"}}`+
+				`]}`)
+		})
+		mux.HandleFunc("/user/installations/10/repositories", func(w http.ResponseWriter, r *http.Request) {
+			page := pageParam(r)
+			if page == 1 {
+				parts := make([]string, installationsPerPage)
+				for i := range parts {
+					parts[i] = fmt.Sprintf(`{"id":%d,"full_name":"alice/r%d","private":true,"archived":false,"default_branch":"main","owner":{"id":9001,"login":"alice"},"permissions":{"admin":true}}`, 100+i, i)
+				}
+				_, _ = fmt.Fprintf(w, `{"repositories":[%s]}`, strings.Join(parts, ","))
+				return
+			}
+			_, _ = fmt.Fprint(w, `{"repositories":[`+
+				`{"id":201,"full_name":"alice/public","private":false,"archived":false,"default_branch":"main","owner":{"id":9001,"login":"alice"},"permissions":{"admin":true}},`+
+				`{"id":202,"full_name":"alice/arch","private":true,"archived":true,"default_branch":"main","owner":{"id":9001,"login":"alice"},"permissions":{"admin":true}}`+
+				`]}`)
+		})
+		mux.HandleFunc("/user/installations/20/repositories", func(w http.ResponseWriter, r *http.Request) {
+			_, _ = fmt.Fprint(w, `{"repositories":[`+
+				`{"id":301,"full_name":"acme/readonly","private":true,"archived":false,"default_branch":"trunk","owner":{"id":8001,"login":"acme"},"permissions":{"admin":false,"pull":true}}`+
+				`]}`)
+		})
+
+		v := newInMemoryVerifier(t, mux)
+		if v.ClientID() != "client-id" {
+			t.Fatalf("ClientID() = %q, want client-id", v.ClientID())
+		}
+		got, err := v.InspectUserAuthorization(context.Background(), "good-code")
+		if err != nil {
+			t.Fatalf("InspectUserAuthorization: %v", err)
+		}
+		if got.GitHubUserID != 9001 {
+			t.Fatalf("GitHubUserID = %d, want 9001", got.GitHubUserID)
+		}
+		if len(got.Installations) != 2 || got.Installations[0].AccountLogin != "alice" || got.Installations[1].AccountType != "Organization" {
+			t.Fatalf("Installations = %+v", got.Installations)
+		}
+		if len(got.Repositories) != installationsPerPage+3 {
+			t.Fatalf("Repositories len = %d, want %d", len(got.Repositories), installationsPerPage+3)
+		}
+		last := got.Repositories[len(got.Repositories)-1]
+		if last.InstallationID != 20 || last.ID != 301 || last.OwnerID != 8001 || last.DefaultBranch != "trunk" || last.Admin {
+			t.Fatalf("last repo = %+v", last)
+		}
+	})
+
+	t.Run("errors_and_rate_limits_never_leak_token", func(t *testing.T) {
+		v, _ := NewInstallationVerifier("client-id", "client-secret")
+		if _, err := v.InspectUserAuthorization(context.Background(), "  "); err == nil {
+			t.Fatal("expected error for blank code")
+		}
+
+		tokClient := &http.Client{
+			Transport: verifierRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				rec := httptest.NewRecorder()
+				_, _ = fmt.Fprintf(rec, `{"access_token":%q}`, secretToken)
+				resp := rec.Result()
+				resp.Request = r
+				return resp, nil
+			}),
+		}
+		vBadURL, _ := NewInstallationVerifier("id", "sec",
+			WithVerifierOAuthBaseURL("https://github.test"),
+			WithVerifierAPIBaseURL("http://[::1]:namedport"),
+			WithVerifierHTTPClient(tokClient),
+		)
+		if _, err := vBadURL.InspectUserAuthorization(context.Background(), "c"); err == nil || strings.Contains(err.Error(), secretToken) {
+			t.Fatalf("bad url err = %v", err)
+		}
+
+		cases := []struct {
+			name        string
+			userStatus  int
+			userHeaders map[string]string
+			userBody    string
+			instStatus  int
+			repoStatus  int
+			oauthBody   string
+			wantErr     error
+		}{
+			{name: "oauth_rejected", oauthBody: `{"error":"bad_verification_code"}`, wantErr: ErrInstallationNotControlled},
+			{name: "user_429", userStatus: http.StatusTooManyRequests, userBody: `{"message":"slow down"}`, wantErr: ErrGitHubRateLimited},
+			{name: "user_403_ratelimit", userStatus: http.StatusForbidden, userHeaders: map[string]string{"X-RateLimit-Remaining": "0"}, userBody: `{"message":"API rate limit exceeded"}`, wantErr: ErrGitHubRateLimited},
+			{name: "user_403_plain", userStatus: http.StatusForbidden, userBody: `{"message":"forbidden"}`},
+			{name: "user_zero_id", userStatus: http.StatusOK, userBody: `{"id":0}`},
+			{name: "installations_500", userStatus: http.StatusOK, userBody: `{"id":1}`, instStatus: http.StatusInternalServerError},
+			{name: "repos_500", userStatus: http.StatusOK, userBody: `{"id":1}`, instStatus: http.StatusOK, repoStatus: http.StatusInternalServerError},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				mux := http.NewServeMux()
+				mux.HandleFunc("/login/oauth/access_token", func(w http.ResponseWriter, r *http.Request) {
+					if tc.oauthBody != "" {
+						_, _ = w.Write([]byte(tc.oauthBody))
+						return
+					}
+					_, _ = fmt.Fprintf(w, `{"access_token":%q}`, secretToken)
+				})
+				mux.HandleFunc("/user", func(w http.ResponseWriter, r *http.Request) {
+					for k, val := range tc.userHeaders {
+						w.Header().Set(k, val)
+					}
+					w.WriteHeader(tc.userStatus)
+					_, _ = w.Write([]byte(tc.userBody))
+				})
+				mux.HandleFunc("/user/installations", func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(tc.instStatus)
+					if tc.instStatus == http.StatusOK {
+						_, _ = w.Write([]byte(`{"installations":[{"id":10,"account":{"login":"alice","type":"User"}}]}`))
+					}
+				})
+				mux.HandleFunc("/user/installations/10/repositories", func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(tc.repoStatus)
+				})
+				vv := newInMemoryVerifier(t, mux)
+				_, err := vv.InspectUserAuthorization(context.Background(), "code")
+				if err == nil {
+					t.Fatal("expected error")
+				}
+				if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tc.wantErr)
+				}
+				if strings.Contains(err.Error(), secretToken) {
+					t.Fatalf("error leaked user token: %v", err)
+				}
+			})
+		}
+	})
+}

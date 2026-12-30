@@ -3,7 +3,6 @@ package facade4ovdb
 import (
 	"context"
 	"errors"
-	"fmt"
 	"testing"
 	"time"
 
@@ -121,239 +120,6 @@ func ctxWithUser(userID string) facade.ContextWithUser {
 	return facade.NewContextWithUserID(context.Background(), userID)
 }
 
-func TestSetGitHubGrantRequest_Validate(t *testing.T) {
-	valid := SetGitHubGrantRequest{
-		SpaceRequest:   dto4spaceus.SpaceRequest{SpaceID: testSpaceID},
-		InstallationID: 42,
-		Repo:           "owner/repo",
-	}
-	if err := valid.Validate(); err != nil {
-		t.Errorf("expected valid request, got: %v", err)
-	}
-	tests := []struct {
-		name   string
-		mutate func(r *SetGitHubGrantRequest)
-	}{
-		{"missing spaceID", func(r *SetGitHubGrantRequest) { r.SpaceID = "" }},
-		{"zero installationID", func(r *SetGitHubGrantRequest) { r.InstallationID = 0 }},
-		{"bad repo", func(r *SetGitHubGrantRequest) { r.Repo = "not-a-repo" }},
-		{"branch with spaces", func(r *SetGitHubGrantRequest) { r.Branch = " main " }},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			request := valid
-			tt.mutate(&request)
-			if err := request.Validate(); err == nil {
-				t.Errorf("expected validation error for %q", tt.name)
-			}
-		})
-	}
-}
-
-func TestSetGitHubGrant_createsNewGrant(t *testing.T) {
-	tx := &fakeTx{grantExists: false}
-	mockWorkers(t, tx)
-	mockVerify(t, nil)
-
-	response, err := SetGitHubGrant(ctxWithUser(adminUserID), SetGitHubGrantRequest{
-		SpaceRequest:   dto4spaceus.SpaceRequest{SpaceID: testSpaceID},
-		InstallationID: 42,
-		Repo:           "owner/repo",
-	})
-	if err != nil {
-		t.Fatalf("expected no error, got: %v", err)
-	}
-	if len(tx.setRecords) != 1 {
-		t.Fatalf("expected 1 saved record, got %d", len(tx.setRecords))
-	}
-	grant := response.Grant
-	if grant == nil {
-		t.Fatal("expected grant in response")
-	}
-	if grant.InstallationID != 42 || grant.Repo != "owner/repo" {
-		t.Errorf("unexpected grant: %+v", grant)
-	}
-	if grant.Branch != DefaultBranch {
-		t.Errorf("expected default branch %q, got %q", DefaultBranch, grant.Branch)
-	}
-	if grant.Status != dbo4ovdb.GitHubGrantStatusActive {
-		t.Errorf("expected status active, got %q", grant.Status)
-	}
-	if grant.CreatedBy != adminUserID || grant.UpdatedBy != adminUserID {
-		t.Errorf("expected audit fields set to %q, got createdBy=%q updatedBy=%q", adminUserID, grant.CreatedBy, grant.UpdatedBy)
-	}
-	if grant.CreatedAt.IsZero() || grant.UpdatedAt.IsZero() {
-		t.Error("expected createdAt & updatedAt to be set")
-	}
-}
-
-func TestSetGitHubGrant_updatesExistingGrant(t *testing.T) {
-	tx := &fakeTx{grantExists: true, grantData: existingGrant()}
-	mockWorkers(t, tx)
-	mockVerify(t, nil)
-
-	response, err := SetGitHubGrant(ctxWithUser(adminUserID), SetGitHubGrantRequest{
-		SpaceRequest:   dto4spaceus.SpaceRequest{SpaceID: testSpaceID},
-		InstallationID: 222,
-		Repo:           "new-owner/new-repo",
-		Branch:         "develop",
-	})
-	if err != nil {
-		t.Fatalf("expected no error, got: %v", err)
-	}
-	grant := response.Grant
-	if grant.CreatedBy != "creator-user" {
-		t.Errorf("expected original createdBy preserved, got %q", grant.CreatedBy)
-	}
-	if grant.UpdatedBy != adminUserID {
-		t.Errorf("expected updatedBy=%q, got %q", adminUserID, grant.UpdatedBy)
-	}
-	if grant.InstallationID != 222 || grant.Repo != "new-owner/new-repo" || grant.Branch != "develop" {
-		t.Errorf("unexpected grant: %+v", grant)
-	}
-}
-
-func TestSetGitHubGrant_rejectsNonAdmin(t *testing.T) {
-	tx := &fakeTx{}
-	mockWorkers(t, tx)
-
-	_, err := SetGitHubGrant(ctxWithUser(plainUserID), SetGitHubGrantRequest{
-		SpaceRequest:   dto4spaceus.SpaceRequest{SpaceID: testSpaceID},
-		InstallationID: 42,
-		Repo:           "owner/repo",
-	})
-	if !errors.Is(err, facade.ErrForbidden) {
-		t.Fatalf("expected ErrForbidden, got: %v", err)
-	}
-	if len(tx.setRecords) != 0 {
-		t.Errorf("expected no saved records, got %d", len(tx.setRecords))
-	}
-}
-
-func TestSetGitHubGrant_invalidRequestDoesNotHitWorker(t *testing.T) {
-	tx := &fakeTx{}
-	mockWorkers(t, tx)
-	_, err := SetGitHubGrant(ctxWithUser(adminUserID), SetGitHubGrantRequest{
-		SpaceRequest:   dto4spaceus.SpaceRequest{SpaceID: testSpaceID},
-		InstallationID: 0, // invalid
-		Repo:           "owner/repo",
-	})
-	if err == nil {
-		t.Fatal("expected validation error")
-	}
-	if len(tx.setRecords) != 0 {
-		t.Errorf("expected no saved records, got %d", len(tx.setRecords))
-	}
-}
-
-// mockVerify overrides the install-control seam and records the args it was called
-// with, returning retErr. Restores the original on cleanup.
-func mockVerify(t *testing.T, retErr error) *struct {
-	called         bool
-	code           string
-	installationID int64
-	repo           string
-} {
-	t.Helper()
-	capture := &struct {
-		called         bool
-		code           string
-		installationID int64
-		repo           string
-	}{}
-	orig := verifyInstallationControl
-	t.Cleanup(func() { verifyInstallationControl = orig })
-	verifyInstallationControl = func(_ context.Context, code string, installationID int64, repo string) error {
-		capture.called = true
-		capture.code = code
-		capture.installationID = installationID
-		capture.repo = repo
-		return retErr
-	}
-	return capture
-}
-
-// A failed anti-confused-deputy check must block the grant write entirely.
-func TestSetGitHubGrant_verificationFailureBlocksWrite(t *testing.T) {
-	tx := &fakeTx{grantExists: false}
-	mockWorkers(t, tx)
-	capture := mockVerify(t, fmt.Errorf("%w: installation 42", facade.ErrForbidden))
-
-	_, err := SetGitHubGrant(ctxWithUser(adminUserID), SetGitHubGrantRequest{
-		SpaceRequest:   dto4spaceus.SpaceRequest{SpaceID: testSpaceID},
-		InstallationID: 42,
-		Repo:           "owner/repo",
-		Code:           "install-code",
-	})
-	if !errors.Is(err, facade.ErrForbidden) {
-		t.Fatalf("expected ErrForbidden from verification, got: %v", err)
-	}
-	if !capture.called {
-		t.Fatal("expected verifyInstallationControl to be called")
-	}
-	if len(tx.setRecords) != 0 {
-		t.Errorf("expected NO saved records when verification fails, got %d", len(tx.setRecords))
-	}
-}
-
-// A non-admin is refused before their code is spent on a check.
-func TestSetGitHubGrant_nonAdminSkipsVerification(t *testing.T) {
-	mockWorkers(t, &fakeTx{})
-	capture := mockVerify(t, nil)
-	_, err := SetGitHubGrant(ctxWithUser(plainUserID), SetGitHubGrantRequest{
-		SpaceRequest:   dto4spaceus.SpaceRequest{SpaceID: testSpaceID},
-		InstallationID: 42,
-		Repo:           "owner/repo",
-	})
-	if !errors.Is(err, facade.ErrForbidden) || capture.called {
-		t.Fatalf("want ErrForbidden before verification, got err=%v, verified=%v", err, capture.called)
-	}
-}
-
-// The check must receive exactly the client-supplied installationID, repo and code,
-// and on success the grant is written.
-func TestSetGitHubGrant_verificationReceivesRequestAndPassesThrough(t *testing.T) {
-	tx := &fakeTx{grantExists: false}
-	mockWorkers(t, tx)
-	capture := mockVerify(t, nil)
-
-	_, err := SetGitHubGrant(ctxWithUser(adminUserID), SetGitHubGrantRequest{
-		SpaceRequest:   dto4spaceus.SpaceRequest{SpaceID: testSpaceID},
-		InstallationID: 777,
-		Repo:           "owner/repo",
-		Code:           "the-callback-code",
-	})
-	if err != nil {
-		t.Fatalf("expected success, got: %v", err)
-	}
-	if capture.installationID != 777 || capture.repo != "owner/repo" || capture.code != "the-callback-code" {
-		t.Errorf("verify got wrong args: %+v", capture)
-	}
-	if len(tx.setRecords) != 1 {
-		t.Errorf("expected the grant to be written on success, got %d records", len(tx.setRecords))
-	}
-}
-
-// An invalid request is rejected before verification (no external call for malformed
-// input).
-func TestSetGitHubGrant_invalidRequestSkipsVerification(t *testing.T) {
-	tx := &fakeTx{}
-	mockWorkers(t, tx)
-	capture := mockVerify(t, nil)
-
-	_, err := SetGitHubGrant(ctxWithUser(adminUserID), SetGitHubGrantRequest{
-		SpaceRequest:   dto4spaceus.SpaceRequest{SpaceID: testSpaceID},
-		InstallationID: 0, // invalid
-		Repo:           "owner/repo",
-	})
-	if err == nil {
-		t.Fatal("expected validation error")
-	}
-	if capture.called {
-		t.Error("verification must not run for an invalid request")
-	}
-}
-
 func TestGetGitHubGrant(t *testing.T) {
 	t.Run("returns grant", func(t *testing.T) {
 		tx := &fakeTx{grantExists: true, grantData: existingGrant()}
@@ -396,7 +162,9 @@ func TestGetGitHubGrant(t *testing.T) {
 
 func TestRevokeGitHubGrant(t *testing.T) {
 	t.Run("revokes active grant", func(t *testing.T) {
-		tx := &fakeTx{grantExists: true, grantData: existingGrant()}
+		existing := existingGrant()
+		existing.AutoSave = true
+		tx := &fakeTx{grantExists: true, grantData: existing}
 		mockWorkers(t, tx)
 		response, err := RevokeGitHubGrant(ctxWithUser(adminUserID), dto4spaceus.SpaceRequest{SpaceID: testSpaceID})
 		if err != nil {
@@ -404,6 +172,9 @@ func TestRevokeGitHubGrant(t *testing.T) {
 		}
 		if response.Grant.Status != dbo4ovdb.GitHubGrantStatusRevoked {
 			t.Errorf("expected status revoked, got %q", response.Grant.Status)
+		}
+		if response.Grant.AutoSave {
+			t.Error("expected revoke to turn autoSave off")
 		}
 		if response.Grant.UpdatedBy != adminUserID {
 			t.Errorf("expected updatedBy=%q, got %q", adminUserID, response.Grant.UpdatedBy)

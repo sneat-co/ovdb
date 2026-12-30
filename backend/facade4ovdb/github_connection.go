@@ -111,6 +111,13 @@ func StartGitHubConnection(ctx facade.ContextWithUser, request dto4spaceus.Space
 	}, nil
 }
 
+// errInstallationCheckNotConfigured is the refusal of a host without the OAuth
+// client credentials, to connect a repository and to refresh a connection. Space
+// admins see the text; do not return it to anyone else.
+var errInstallationCheckNotConfigured = fmt.Errorf("GitHub repository connections are not available: this server cannot check who controls "+
+	"a GitHub App installation because %s and %s are not set; trying again will not help until the server operator sets both",
+	const4ovdb.EnvGitHubOAuthClientID, const4ovdb.EnvGitHubOAuthClientSecret)
+
 // errGitHubConnectionUnavailable names no setting: the caller may not be an admin.
 var errGitHubConnectionUnavailable = errors.New("this server cannot complete a GitHub connection now; ask a Space admin or the server operator")
 

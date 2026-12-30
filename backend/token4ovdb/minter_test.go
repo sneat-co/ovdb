@@ -342,6 +342,7 @@ func TestInstallationTokenError_IsGrantRevoked(t *testing.T) {
 		http.StatusUnauthorized:        true,  // 401 app JWT / installation rejected
 		http.StatusForbidden:           true,  // 403 installation suspended
 		http.StatusNotFound:            true,  // 404 installation deleted / repo removed
+		http.StatusUnprocessableEntity: true,  // 422 repo removed from the installation
 		http.StatusTooManyRequests:     false, // 429 transient
 		http.StatusInternalServerError: false, // 5xx transient
 		http.StatusBadGateway:          false,
@@ -357,6 +358,176 @@ func TestInstallationTokenError_IsGrantRevoked(t *testing.T) {
 	if !strings.Contains(e.Error(), "401") || !strings.Contains(e.Error(), "Bad credentials") {
 		t.Errorf("unexpected error string: %s", e.Error())
 	}
+	// Rate-limited 403 must never be treated as a revoked grant.
+	rl := &InstallationTokenError{StatusCode: http.StatusForbidden, InstallationID: 42, RateLimited: true, WaitAfter: 30 * time.Second}
+	if rl.IsGrantRevoked() {
+		t.Error("rate-limited 403 must not report IsGrantRevoked=true")
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
+
+func TestInstallationTokenForRepositoryID_mintsCachesAndValidates(t *testing.T) {
+	_, pemKey := generateTestKey(t)
+	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+	hits := 0
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			hits++
+			if r.URL.Path != "/app/installations/42/access_tokens" {
+				t.Errorf("unexpected path: %s", r.URL.Path)
+			}
+			var body installationTokenRequest
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if len(body.Repositories) != 0 {
+				t.Errorf("expected no repository names, got %v", body.Repositories)
+			}
+			if len(body.RepositoryIDs) != 1 || body.RepositoryIDs[0] != 9001 {
+				t.Errorf("expected repository_ids=[9001], got %v", body.RepositoryIDs)
+			}
+			if len(body.Permissions) != 2 || body.Permissions["contents"] != "write" || body.Permissions["metadata"] != "read" {
+				t.Errorf("expected contents:write + metadata:read, got %v", body.Permissions)
+			}
+			rec := httptest.NewRecorder()
+			rec.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(rec).Encode(installationTokenResponse{
+				Token:     fmt.Sprintf("ghs_id_token_%d", hits),
+				ExpiresAt: now.Add(time.Hour),
+			})
+			resp := rec.Result()
+			resp.Request = r
+			return resp, nil
+		}),
+	}
+
+	minter, err := NewMinter("31337", pemKey, WithAPIBaseURL("https://api.github.test"), WithHTTPClient(client), WithNow(func() time.Time { return now }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = minter.InstallationTokenForRepositoryID(context.Background(), 0, 9001, AutoSavePermissions); err == nil {
+		t.Error("expected error for zero installationID")
+	}
+	if _, err = minter.InstallationTokenForRepositoryID(context.Background(), 42, 0, AutoSavePermissions); err == nil {
+		t.Error("expected error for zero repositoryID")
+	}
+	if _, err = minter.InstallationTokenForRepositoryID(context.Background(), 42, 9001, nil); err == nil {
+		t.Error("expected error for empty permissions")
+	}
+
+	provider := minter.RepositoryIDProvider(42, 9001, AutoSavePermissions)
+	tok1, err := provider.Token(context.Background())
+	if err != nil || tok1 != "ghs_id_token_1" || hits != 1 {
+		t.Fatalf("first mint = (%q, %v), hits=%d", tok1, err, hits)
+	}
+	tok2, err := provider.Token(context.Background())
+	if err != nil || tok2 != tok1 || hits != 1 {
+		t.Fatalf("cached mint = (%q, %v), hits=%d", tok2, err, hits)
+	}
+}
+
+func TestInstallationToken_rateLimitResponsesNotGrantRevoked(t *testing.T) {
+	_, pemKey := generateTestKey(t)
+	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+
+	cases := []struct {
+		name     string
+		status   int
+		headers  map[string]string
+		body     string
+		wantWait time.Duration
+	}{
+		{
+			name:     "403_retry_after_seconds",
+			status:   http.StatusForbidden,
+			headers:  map[string]string{"Retry-After": "45"},
+			body:     `{"message":"You have exceeded a secondary rate limit"}`,
+			wantWait: 45 * time.Second,
+		},
+		{
+			name:     "403_primary_reset",
+			status:   http.StatusForbidden,
+			headers:  map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": fmt.Sprintf("%d", now.Add(90*time.Second).Unix())},
+			body:     `{"message":"API rate limit exceeded"}`,
+			wantWait: 90 * time.Second,
+		},
+		{
+			name:     "429_http_date",
+			status:   http.StatusTooManyRequests,
+			headers:  map[string]string{"Retry-After": now.Add(2 * time.Minute).UTC().Format(http.TimeFormat)},
+			body:     `{"message":"Too many requests"}`,
+			wantWait: 2 * time.Minute,
+		},
+		{
+			name:     "429_default_wait",
+			status:   http.StatusTooManyRequests,
+			headers:  nil,
+			body:     `{"message":"Too many requests"}`,
+			wantWait: time.Minute,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &http.Client{
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					rec := httptest.NewRecorder()
+					for k, v := range tc.headers {
+						rec.Header().Set(k, v)
+					}
+					rec.WriteHeader(tc.status)
+					_, _ = rec.WriteString(tc.body)
+					resp := rec.Result()
+					resp.Request = r
+					return resp, nil
+				}),
+			}
+			minter, err := NewMinter("31337", pemKey, WithAPIBaseURL("https://api.github.test"), WithHTTPClient(client), WithNow(func() time.Time { return now }))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = minter.InstallationTokenForRepositoryID(context.Background(), 42, 9001, AutoSavePermissions)
+			var tokErr *InstallationTokenError
+			if !errors.As(err, &tokErr) {
+				t.Fatalf("expected *InstallationTokenError, got %v", err)
+			}
+			if !tokErr.RateLimited || tokErr.IsGrantRevoked() {
+				t.Fatalf("RateLimited=%v IsGrantRevoked=%v, want true/false", tokErr.RateLimited, tokErr.IsGrantRevoked())
+			}
+			if tokErr.WaitAfter != tc.wantWait {
+				t.Fatalf("WaitAfter=%v, want %v", tokErr.WaitAfter, tc.wantWait)
+			}
+		})
+	}
+
+	// Non-rate-limit 403 (suspended installation) must remain an authoritative grant revocation.
+	t.Run("403_suspended_is_revoked", func(t *testing.T) {
+		client := &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				rec := httptest.NewRecorder()
+				rec.WriteHeader(http.StatusForbidden)
+				_, _ = rec.WriteString(`{"message":"This installation has been suspended"}`)
+				resp := rec.Result()
+				resp.Request = r
+				return resp, nil
+			}),
+		}
+		minter, err := NewMinter("31337", pemKey, WithAPIBaseURL("https://api.github.test"), WithHTTPClient(client), WithNow(func() time.Time { return now }))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = minter.InstallationTokenForRepositoryID(context.Background(), 42, 9001, AutoSavePermissions)
+		var tokErr *InstallationTokenError
+		if !errors.As(err, &tokErr) {
+			t.Fatalf("expected *InstallationTokenError, got %v", err)
+		}
+		if tokErr.RateLimited || !tokErr.IsGrantRevoked() {
+			t.Fatalf("RateLimited=%v IsGrantRevoked=%v, want false/true", tokErr.RateLimited, tokErr.IsGrantRevoked())
+		}
+	})
 }
 
 func TestInstallationToken_gitHubError(t *testing.T) {
