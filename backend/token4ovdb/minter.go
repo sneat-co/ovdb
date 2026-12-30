@@ -246,15 +246,15 @@ func (e *InstallationTokenError) Error() string {
 // IsGrantRevoked reports whether the status means the Sneat platform's access is
 // authoritatively gone and the grant should be marked broken: 401 Unauthorized
 // (app JWT / installation rejected), non-rate-limit 403 Forbidden (installation
-// suspended), or 404 Not Found (installation deleted or the repo removed from
-// it). Rate limits (429 or rate-limited 403) and other codes (5xx, network) are
+// suspended), 404 Not Found (installation deleted), or 422 Unprocessable Entity
+// (the repository was removed from the installation, or a permission withdrawn). Rate limits (429 or rate-limited 403) and other codes (5xx, network) are
 // transient and must not flip the grant.
 func (e *InstallationTokenError) IsGrantRevoked() bool {
 	if e.RateLimited {
 		return false
 	}
 	switch e.StatusCode {
-	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusUnprocessableEntity:
 		return true
 	default:
 		return false

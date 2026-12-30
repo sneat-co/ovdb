@@ -120,7 +120,7 @@ func RecordFile(spaceID, spaceType, recordPath string, data map[string]any) (Fil
 		if readString(data, "visibility") == "private" && !includeAssetLinks {
 			return File{}, false, nil
 		}
-		doc := buildAssetDoc(data)
+		doc := buildAssetDoc(data, includeAssetLinks)
 		content, err := encodeYAML(doc)
 		return File{Path: path, Content: content}, true, err
 
@@ -905,11 +905,13 @@ type assetExtraDoc struct {
 	InsuredValue      *moneyDoc `yaml:"insuredValue,omitempty"`
 }
 
-func buildAssetDoc(data map[string]any) assetDoc {
+// buildAssetDoc drops IDs of other assets unless includeAssetLinks, because in a
+// shared Space they could point to a private asset.
+func buildAssetDoc(data map[string]any, includeAssetLinks bool) assetDoc {
 	category := readString(data, "category")
 	extraType := readString(data, "extraType")
 	isVehicle := category != "document" && (extraType == "vehicle" || (extraType == "" && (category == "vehicles" || category == "vehicle")))
-	return assetDoc{
+	doc := assetDoc{
 		Name:              readString(data, "name"),
 		Description:       readString(data, "description"),
 		Category:          category,
@@ -928,14 +930,17 @@ func buildAssetDoc(data map[string]any) assetDoc {
 		PurchasePrice:     extractMoney(readMap(data, "purchasePrice")),
 		EstimatedValue:    extractMoney(readMap(data, "estimatedValue")),
 		GroupID:           readString(data, "groupID"),
-		ParentAssetID:     readString(data, "parentAssetID"),
-		SameAssetID:       readString(data, "sameAssetID"),
-		RelatedAs:         readString(data, "relatedAs"),
-		Extra:             extractAssetExtra(readMap(data, "extra"), isVehicle),
+		Extra:             extractAssetExtra(readMap(data, "extra"), isVehicle, includeAssetLinks),
 	}
+	if includeAssetLinks {
+		doc.ParentAssetID = readString(data, "parentAssetID")
+		doc.SameAssetID = readString(data, "sameAssetID")
+		doc.RelatedAs = readString(data, "relatedAs")
+	}
+	return doc
 }
 
-func extractAssetExtra(m map[string]any, isVehicle bool) *assetExtraDoc {
+func extractAssetExtra(m map[string]any, isVehicle, includeAssetLinks bool) *assetExtraDoc {
 	if len(m) == 0 {
 		return nil
 	}
@@ -953,13 +958,15 @@ func extractAssetExtra(m map[string]any, isVehicle bool) *assetExtraDoc {
 		RenewalDate:       readString(m, "renewalDate"),
 		ContractEndsOn:    readString(m, "contractEndsOn"),
 		AppraisalDate:     readString(m, "appraisalDate"),
-		CoversAssetID:     readString(m, "coversAssetID"),
-		InsuredAssetID:    readString(m, "insuredAssetID"),
 		RentPrice:         extractMoney(readMap(m, "rent_price")),
 		MonthlyCost:       extractMoney(readMap(m, "monthlyCost")),
 		RenewalCost:       extractMoney(readMap(m, "renewalCost")),
 		AppraisedValue:    extractMoney(readMap(m, "appraisedValue")),
 		InsuredValue:      extractMoney(readMap(m, "insuredValue")),
+	}
+	if includeAssetLinks {
+		ex.CoversAssetID = readString(m, "coversAssetID")
+		ex.InsuredAssetID = readString(m, "insuredAssetID")
 	}
 	// Document extras store the document number in the legacy regNumber field,
 	// so regNumber is allowed strictly for vehicles.

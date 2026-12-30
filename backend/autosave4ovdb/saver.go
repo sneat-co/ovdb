@@ -103,14 +103,30 @@ func (s *Saver) Run(ctx context.Context, task Task) error {
 	if !isGrantConnected(grantEntry.Data) {
 		return nil
 	}
+	// Until something has been saved, every run is a full one. Otherwise a lost
+	// first save would leave the repository with only the records changed since.
+	if grantEntry.Data.LastSavedAt.IsZero() {
+		task.Full = true
+	}
 	// At most one commit every 10 seconds for a Space: a normal run whose grant
 	// saved less than 10 seconds ago requeues for the remaining time without
 	// touching GitHub or pending records.
-	if !task.Full && !grantEntry.Data.LastSavedAt.IsZero() {
+	if !task.Full {
 		since := s.now().UTC().Sub(grantEntry.Data.LastSavedAt.UTC())
 		if since < minCommitInterval {
 			wait := minCommitInterval - max(since, 0)
 			return s.requeue(ctx, task, wait)
+		}
+	}
+	// Every change queues its own run and one run saves them all, so most runs
+	// find nothing left and must end before they call GitHub.
+	if !task.Full {
+		waiting, err := readPendingRecords(ctx, db, task.SpaceID, 1)
+		if err != nil {
+			return err
+		}
+		if len(waiting) == 0 {
+			return nil
 		}
 	}
 	committer, err := s.committerFactory(ctx, grantEntry.Data)
@@ -389,6 +405,8 @@ func (s *Saver) runFull(ctx context.Context, db dal.DB, grant *dbo4ovdb.GitHubGr
 				if err != nil {
 					return err
 				}
+				// Kept files cost a read too, so a big Space is cleaned up over several runs.
+				budget--
 				shouldDelete := !exists
 				if exists {
 					// Path was validated by repoPathToRecordPath; YAML encoding cannot fail.
@@ -400,7 +418,6 @@ func (s *Saver) runFull(ctx context.Context, db dal.DB, grant *dbo4ovdb.GitHubGr
 					if it, foundPending := pendingByPath[recPath]; foundPending {
 						covered = append(covered, it)
 					}
-					budget--
 				}
 				nextCur.AfterID = repoPath
 			}
@@ -628,7 +645,10 @@ func (s *Saver) handleError(ctx context.Context, db dal.DB, grant *dbo4ovdb.GitH
 
 	// Do not multiply retry chains when the grant was already broken at start:
 	// the chain that started when it broke is still running and saves all waiting records.
-	if brokenFailure && grant.Status == dbo4ovdb.GitHubGrantStatusBroken && !task.Full && task.Attempt == 0 {
+	// Before the first save that chain is a full one too. A full save already under
+	// way (it has a cursor) must always continue.
+	startsChain := task.Attempt == 0 && task.Cursor == "" && (!task.Full || grant.LastSavedAt.IsZero())
+	if brokenFailure && grant.Status == dbo4ovdb.GitHubGrantStatusBroken && startsChain {
 		return nil
 	}
 

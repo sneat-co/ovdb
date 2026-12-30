@@ -882,9 +882,6 @@ func TestRecordFile_AssetVehicleDocumentAndVisibility(t *testing.T) {
 		"  currency: EUR",
 		"  value: 21000",
 		"groupID: grp_cars",
-		"parentAssetID: a_garage",
-		"sameAssetID: a_other",
-		"relatedAs: primary",
 		"extra:",
 		"  make: Toyota",
 		"  model: Corolla",
@@ -911,6 +908,13 @@ func TestRecordFile_AssetVehicleDocumentAndVisibility(t *testing.T) {
 		t.Fatalf("RecordFile(personal vehicle) = (ok=%v, err=%v)", ok, err)
 	}
 	assertNoPrivate(t, gotPersonalCar.Content, "subAssets", "a_roofbox", "Roof Box")
+	// IDs of other assets are saved only here: in a shared Space they could point to a private asset.
+	assertNoPrivate(t, got.Content, "a_garage", "a_other", "relatedAs")
+	for _, want := range []string{"parentAssetID: a_garage\n", "sameAssetID: a_other\n", "relatedAs: primary\n"} {
+		if !strings.Contains(string(gotPersonalCar.Content), want) {
+			t.Fatalf("personal vehicle misses %q:\n%s", want, gotPersonalCar.Content)
+		}
+	}
 
 	// 2. Passport document asset: never saves number, regNumber, batchNumber, or issuedBy.
 	passport := map[string]any{
@@ -945,14 +949,16 @@ func TestRecordFile_AssetVehicleDocumentAndVisibility(t *testing.T) {
 		"  issuedOn: \"2020-01-10\"",
 		"  effectiveFrom: \"2020-01-10\"",
 		"  expiresOn: \"2030-01-10\"",
-		"  coversAssetID: a_car",
-		"  insuredAssetID: a_home",
 		"",
 	}, "\n")
 	if string(gotDoc.Content) != wantDoc {
 		t.Fatalf("Passport Content:\n%s\nwant:\n%s", gotDoc.Content, wantDoc)
 	}
-	assertNoPrivate(t, gotDoc.Content, "PRIVATE_PASSPORT_NO", "PRIVATE_DOC_REG_NO", "PRIVATE_BATCH_NO", "PRIVATE_ISSUER")
+	assertNoPrivate(t, gotDoc.Content, "PRIVATE_PASSPORT_NO", "PRIVATE_DOC_REG_NO", "PRIVATE_BATCH_NO", "PRIVATE_ISSUER", "a_car", "a_home")
+	gotPersonalDoc, ok, err := RecordFile("personal1", "personal", "ext/assetus/assets/a_pass", passport)
+	if err != nil || !ok || !strings.Contains(string(gotPersonalDoc.Content), "  coversAssetID: a_car\n  insuredAssetID: a_home\n") {
+		t.Fatalf("RecordFile(personal passport) = (%s, %v, %v)", gotPersonalDoc.Content, ok, err)
+	}
 
 	// 3. Other extras (dwelling, utility, digital_asset, valuable, appliance, electronics):
 	// allowed dates/prices/make/model kept; serial/account/identifier/certificate stripped.

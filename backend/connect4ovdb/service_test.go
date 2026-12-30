@@ -756,7 +756,7 @@ func TestStatusStatesPermissionsAndOneMinuteThrottle(t *testing.T) {
 	// Active with autoSave and no LastSavedAt -> first_save.
 	seedGrant(t, db, "fam1", dbo4ovdb.GitHubGrantDbo{
 		InstallationID: 1, Repo: "alice/v", Branch: "main", Status: dbo4ovdb.GitHubGrantStatusActive,
-		AutoSave: true, RepositoryID: 42, OwnerID: 1001,
+		AutoSave: true, RepositoryID: 42, OwnerID: 1001, UpdatedAt: *now,
 	})
 	if st, err := svc.Status(ctx, "member1", "fam1"); err != nil || st.State != StateFirstSave || st.CanManage || st.Repository == nil || st.Repository.URL != "https://github.com/alice/v" {
 		t.Fatalf("first_save = (%+v, %v)", st, err)
@@ -824,6 +824,28 @@ func TestStatusStatesPermissionsAndOneMinuteThrottle(t *testing.T) {
 	})
 	if st, err := svc.Status(ctx, "admin1", "fam1"); err != nil || st.State != StateStopped || st.Reason != ReasonUnknown {
 		t.Fatalf("stopped unknown reason = (%+v, %v)", st, err)
+	}
+}
+
+// A first save that could not be queued is queued again by the status page.
+func TestStatusQueuesLostFirstSave(t *testing.T) {
+	db, _, _, _, q, svc, now := newTestEnv(t)
+	ctx := context.Background()
+	seedGrant(t, db, "fam1", dbo4ovdb.GitHubGrantDbo{
+		InstallationID: 1, Repo: "alice/v", Branch: "main", Status: dbo4ovdb.GitHubGrantStatusActive,
+		AutoSave: true, RepositoryID: 42, OwnerID: 1001, UpdatedAt: *now,
+	})
+	for _, step := range []struct {
+		after time.Duration
+		want  int
+	}{{firstSaveGrace - time.Second, 0}, {time.Second, 1}, {time.Second, 1}} {
+		*now = now.Add(step.after)
+		if st, err := svc.Status(ctx, "member1", "fam1"); err != nil || st.State != StateFirstSave || st.Waiting {
+			t.Fatalf("status = (%+v, %v)", st, err)
+		}
+		if len(q.tasks) != step.want {
+			t.Fatalf("queued tasks = %+v, want %d", q.tasks, step.want)
+		}
 	}
 }
 

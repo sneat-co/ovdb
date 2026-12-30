@@ -342,6 +342,7 @@ func TestInstallationTokenError_IsGrantRevoked(t *testing.T) {
 		http.StatusUnauthorized:        true,  // 401 app JWT / installation rejected
 		http.StatusForbidden:           true,  // 403 installation suspended
 		http.StatusNotFound:            true,  // 404 installation deleted / repo removed
+		http.StatusUnprocessableEntity: true,  // 422 repo removed from the installation
 		http.StatusTooManyRequests:     false, // 429 transient
 		http.StatusInternalServerError: false, // 5xx transient
 		http.StatusBadGateway:          false,

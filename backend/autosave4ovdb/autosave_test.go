@@ -254,6 +254,15 @@ func seqVersions() func() string {
 
 func putGrant(t *testing.T, db dal.DB, spaceID string, g dbo4ovdb.GitHubGrantDbo) {
 	t.Helper()
+	if g.LastSavedAt.IsZero() {
+		g.LastSavedAt = baseNow.Add(-time.Hour)
+	}
+	putNeverSavedGrant(t, db, spaceID, g)
+}
+
+// putNeverSavedGrant stores a connection whose first save has not finished.
+func putNeverSavedGrant(t *testing.T, db dal.DB, spaceID string, g dbo4ovdb.GitHubGrantDbo) {
+	t.Helper()
 	if g.CreatedAt.IsZero() {
 		g.CreatedAt = baseNow
 		g.CreatedBy = "admin"
@@ -819,7 +828,7 @@ func TestReconnectToAnotherRepoDuringRun(t *testing.T) {
 
 	// During Repo A's commit, admin reconnects fam1 to Repo B.
 	repoA.onCommit = func() {
-		putGrant(t, db, "fam1", dbo4ovdb.GitHubGrantDbo{
+		putNeverSavedGrant(t, db, "fam1", dbo4ovdb.GitHubGrantDbo{
 			Status: dbo4ovdb.GitHubGrantStatusActive, AutoSave: true, RepositoryID: 200, OwnerID: 2002,
 		})
 	}
@@ -1745,5 +1754,124 @@ func TestTaskJSONSessionField(t *testing.T) {
 	}
 	if strings.Contains(string(bSpace), "session") {
 		t.Fatalf("space task json must omit empty session: %s", bSpace)
+	}
+}
+
+// Until something has been saved, a normal run saves the whole Space, so a lost
+// first save cannot leave only the changed records in the repository.
+func TestNormalRunBeforeFirstSaveSavesEverything(t *testing.T) {
+	repo := newFakeRepo(42, 1001)
+	db, q, obs, saver, _ := newTestHarness(t, repo)
+	putNeverSavedGrant(t, db, "fam1", dbo4ovdb.GitHubGrantDbo{
+		Status: dbo4ovdb.GitHubGrantStatusActive, AutoSave: true, RepositoryID: 42, OwnerID: 1001,
+	})
+	putRecord(t, db, nil, "fam1", "", map[string]any{"type": "family", "title": "Smiths"})
+	putRecord(t, db, nil, "fam1", "listus/lists/old", map[string]any{"title": "Old"})
+	putRecord(t, db, obs, "fam1", "listus/lists/new", map[string]any{"title": "New"})
+
+	if err := saver.Run(context.Background(), Task{SpaceID: "fam1"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"old", "new"} {
+		if _, ok := repo.file("sneat/spaces/fam1/listus/lists/" + name + ".yaml"); !ok {
+			t.Fatalf("%s was not saved; files: %v", name, repo.allPaths())
+		}
+	}
+
+	// While the first save keeps failing, only its own chain is retried.
+	repo.noAccess = true
+	for _, tc := range []struct {
+		name string
+		task Task
+		want int
+	}{
+		{"new_change", Task{SpaceID: "fam1"}, 0},
+		{"second_full_run", Task{SpaceID: "fam1", Full: true}, 0},
+		{"full_save_under_way", Task{SpaceID: "fam1", Full: true, Cursor: `{"s":true}`}, 1},
+		{"retry", Task{SpaceID: "fam1", Full: true, Attempt: 1}, 1},
+	} {
+		putNeverSavedGrant(t, db, "fam1", dbo4ovdb.GitHubGrantDbo{
+			Status: dbo4ovdb.GitHubGrantStatusBroken, LastFailure: dbo4ovdb.GitHubGrantFailureNoAccess,
+			AutoSave: true, RepositoryID: 42, OwnerID: 1001,
+		})
+		q.items = nil
+		if err := saver.Run(context.Background(), tc.task); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got := q.snapshot(); len(got) != tc.want {
+			t.Fatalf("%s: queued %+v, want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
+// A normal run with nothing waiting must end before it calls GitHub.
+func TestNormalRunWithNothingWaitingDoesNotCallGitHub(t *testing.T) {
+	repo := newFakeRepo(42, 1001)
+	db, q, _, saver, _ := newTestHarness(t, repo)
+	putGrant(t, db, "fam1", dbo4ovdb.GitHubGrantDbo{
+		Status: dbo4ovdb.GitHubGrantStatusActive, AutoSave: true, RepositoryID: 42, OwnerID: 1001,
+	})
+	repo.onHead = func() { t.Error("Head must not be called") }
+	if err := saver.Run(context.Background(), Task{SpaceID: "fam1"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := q.snapshot(); len(got) != 0 {
+		t.Fatalf("queued %+v, want nothing", got)
+	}
+}
+
+// The final clean-up reads the record behind each file, so those reads must be
+// spread over batches too, and a file without a record must still be deleted.
+func TestFullRunCleanupReadsAreLimitedPerBatch(t *testing.T) {
+	const batch, records = 5, 23
+	repo := newFakeRepo(42, 1001)
+	repo.files["sneat/spaces/fam1/listus/lists/zz_gone.yaml"] = "deleted record"
+	baseDB := sneatcoretesting.NewInMemoryTestDB()
+	cdb := &readCountingDB{DB: baseDB}
+	q := &fakeQueue{}
+	putGrant(t, baseDB, "fam1", dbo4ovdb.GitHubGrantDbo{
+		Status: dbo4ovdb.GitHubGrantStatusActive, AutoSave: true, RepositoryID: 42, OwnerID: 1001,
+	})
+	putRecord(t, baseDB, nil, "fam1", "", map[string]any{"type": "family", "title": "Smiths"})
+	for i := range records {
+		putRecord(t, baseDB, nil, "fam1", fmt.Sprintf("listus/lists/l%03d", i), map[string]any{"title": "L"})
+	}
+	saver, err := NewSaver(SaverConfig{
+		GetDB: func(context.Context) (dal.DB, error) { return cdb, nil },
+		Queue: q,
+		CommitterFactory: func(_ context.Context, g *dbo4ovdb.GitHubGrantDbo) (Committer, error) {
+			return repo.committerFor(g.OwnerID), nil
+		},
+		Clock:     func() time.Time { return baseNow },
+		BatchSize: batch,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := Task{SpaceID: "fam1", Full: true}
+	for runs := 1; ; runs++ {
+		if runs > 30 {
+			t.Fatal("the full save does not end")
+		}
+		before := cdb.gets.Load()
+		if err := saver.Run(context.Background(), task); err != nil {
+			t.Fatal(err)
+		}
+		// Besides the clean-up: the connection (up to 3 times) and the Space.
+		if reads := cdb.gets.Load() - before; reads > batch+4 {
+			t.Fatalf("run %d read %d records one by one, want at most %d", runs, reads, batch+4)
+		}
+		next, ok := q.pop()
+		if !ok {
+			break
+		}
+		task = next.task
+	}
+	if _, ok := repo.file("sneat/spaces/fam1/listus/lists/zz_gone.yaml"); ok {
+		t.Fatal("the file of a deleted record is still there")
+	}
+	// All records, the Space and README.
+	if got := len(repo.allPaths()); got != records+2 {
+		t.Fatalf("files = %d, want %d", got, records+2)
 	}
 }

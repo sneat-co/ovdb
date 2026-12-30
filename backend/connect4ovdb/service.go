@@ -316,9 +316,13 @@ func (s *Service) StopSaving(ctx context.Context, userID, spaceID string) (Statu
 	return Status{State: StateOff, CanManage: true, Waiting: false}, nil
 }
 
+// firstSaveGrace is how long the first save may take to show a result before
+// Status queues it again.
+const firstSaveGrace = 2 * time.Minute
+
 // Status returns the current repository saving status for any member of spaceID.
-// When records are waiting on a connected Space, it also queues a normal save
-// run at most once a minute per Space on this server.
+// When records are waiting on a connected Space, or its first save was lost, it
+// also queues a save run at most once a minute per Space on this server.
 func (s *Service) Status(ctx context.Context, userID, spaceID string) (Status, error) {
 	if err := requireAuthenticated(userID); err != nil {
 		return Status{}, err
@@ -337,7 +341,10 @@ func (s *Service) Status(ctx context.Context, userID, spaceID string) (Status, e
 		if err != nil {
 			return Status{}, err
 		}
-		if waiting && isAutoSaveActive(grant) {
+		// A first save that has not finished after a while was probably never queued.
+		// Until something has been saved, a normal run saves everything.
+		firstSaveLost := state == StateFirstSave && s.now().UTC().Sub(grant.UpdatedAt) >= firstSaveGrace
+		if (waiting || firstSaveLost) && isAutoSaveActive(grant) {
 			s.maybeEnqueueNormalRun(ctx, spaceID)
 		}
 	}

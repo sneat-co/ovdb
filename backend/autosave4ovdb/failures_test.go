@@ -244,6 +244,7 @@ func TestSaverEdgeCasesAndNonConnectedGrants(t *testing.T) {
 	putGrant(t, db, "fam1", dbo4ovdb.GitHubGrantDbo{
 		Status: dbo4ovdb.GitHubGrantStatusActive, AutoSave: true, RepositoryID: 42, OwnerID: 1001,
 	})
+	putRecord(t, db, obs, "fam1", "listus/lists/l0", map[string]any{"title": "L0"})
 	sBadFactory, _ := NewSaver(SaverConfig{
 		GetDB: func(context.Context) (dal.DB, error) { return db, nil },
 		Queue: q,
@@ -259,11 +260,20 @@ func TestSaverEdgeCasesAndNonConnectedGrants(t *testing.T) {
 		t.Fatalf("expected requeue on factory error, got %+v", q.snapshot())
 	}
 
-	// 5. Normal run with zero waiting records ends cleanly.
+	// 5. Normal run whose waiting record was saved by another run meanwhile ends cleanly.
 	q.items = nil
+	repo.onHead = func() {
+		_ = db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			return tx.Delete(ctx, PendingKey("fam1", "listus/lists/l0"))
+		})
+	}
 	if err := saver.Run(context.Background(), Task{SpaceID: "fam1"}); err != nil {
 		t.Fatalf("empty pending err = %v", err)
 	}
+	if len(repo.allMessages()) != 0 {
+		t.Fatalf("nothing was waiting, but a commit was made: %v", repo.allMessages())
+	}
+	repo.onHead = nil
 
 	// 6. Normal run with Space record itself, unsupported pending path, and >BatchSize pending records (hasMore).
 	putRecord(t, db, obs, "fam1", "", map[string]any{"type": "family", "title": "Smiths"})
@@ -487,6 +497,7 @@ func TestFullRunAdditionalBranches(t *testing.T) {
 	putGrant(t, db, "fam2", dbo4ovdb.GitHubGrantDbo{
 		Status: dbo4ovdb.GitHubGrantStatusActive, AutoSave: true, RepositoryID: 42, OwnerID: 1001,
 	})
+	putRecord(t, db, obs, "fam2", "listus/lists/l1", map[string]any{"title": "L1"})
 	repo.onHead = func() {
 		_ = db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 			return tx.Delete(ctx, dal4ovdb.NewGitHubGrantKey("fam2"))
