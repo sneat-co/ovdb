@@ -23,6 +23,7 @@ type spaceGrants[D interface{ Validate() error }] struct {
 	name     string
 	newEntry func(coretypes.SpaceID) record.DataWithID[string, D]
 	fields   func(D) grantFields
+	onRevoke func(D)
 }
 
 // grantFields are the fields that grants of all kinds have.
@@ -38,6 +39,9 @@ var gitHubGrants = spaceGrants[*dbo4ovdb.GitHubGrantDbo]{
 	newEntry: dal4ovdb.NewGitHubGrantEntry,
 	fields: func(v *dbo4ovdb.GitHubGrantDbo) grantFields {
 		return grantFields{&v.CreatedFields, &v.UpdatedFields, &v.Status, &v.LastFailure}
+	},
+	onRevoke: func(v *dbo4ovdb.GitHubGrantDbo) {
+		v.AutoSave = false
 	},
 }
 
@@ -135,6 +139,9 @@ func (g spaceGrants[D]) revoke(ctx facade.ContextWithUser, request dto4spaceus.S
 			return validation.NewBadRequestError(errors.New("space has no " + g.name + " grant to revoke"))
 		}
 		*g.fields(grant.Data).status = dbo4ovdb.GrantStatusRevoked
+		if g.onRevoke != nil {
+			g.onRevoke(grant.Data)
+		}
 		return nil
 	})
 }

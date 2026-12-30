@@ -46,10 +46,39 @@ const (
 )
 
 // ErrInstallationNotControlled means the authenticated user does not control the
-// claimed installation (or repo) — the confused-deputy attempt SetGitHubGrant must
-// reject. Callers should map this to a forbidden response.
+// claimed installation (or repo) — the confused-deputy attempt must be rejected.
+// Callers should map this to a forbidden or expired response.
 var ErrInstallationNotControlled = errors.New("authenticated user does not control the claimed GitHub App installation")
 var ErrRepositorySelectionAmbiguous = errors.New("GitHub callback did not resolve exactly one private repository")
+var ErrGitHubRateLimited = errors.New("GitHub API rate limit exceeded")
+
+// UserInstallation is one GitHub App installation visible to the signed-in user.
+type UserInstallation struct {
+	ID           int64
+	AccountLogin string
+	AccountType  string
+}
+
+// UserRepository is one repository accessible through a GitHub App installation.
+type UserRepository struct {
+	InstallationID int64
+	ID             int64
+	FullName       string
+	DefaultBranch  string
+	OwnerID        int64
+	Private        bool
+	Archived       bool
+	Admin          bool
+}
+
+// UserAuthorization holds the GitHub user ID, installations, and repositories
+// visible via an OAuth callback code. The user token is used in memory only and
+// never returned, stored, or logged.
+type UserAuthorization struct {
+	GitHubUserID  int64
+	Installations []UserInstallation
+	Repositories  []UserRepository
+}
 
 // InstallationVerifier proves that the user who authorized via an install-callback
 // OAuth code controls a given installation (and, when asked, a given repo).
@@ -120,6 +149,94 @@ func NewInstallationVerifierFromEnv(options ...VerifierOption) (*InstallationVer
 			const4ovdb.EnvGitHubOAuthClientID, const4ovdb.EnvGitHubOAuthClientSecret)
 	}
 	return NewInstallationVerifier(clientID, clientSecret, options...)
+}
+
+// ClientID returns the public GitHub App OAuth client ID used in authorize URLs.
+func (v *InstallationVerifier) ClientID() string {
+	return v.clientID
+}
+
+// InspectUserAuthorization exchanges code for a short-lived user token in memory,
+// reads the GitHub user ID, and lists all installations and their repositories
+// across pages. The user token is never returned, stored, or logged.
+func (v *InstallationVerifier) InspectUserAuthorization(ctx context.Context, code string) (UserAuthorization, error) {
+	if strings.TrimSpace(code) == "" {
+		return UserAuthorization{}, errors.New("install authorization code is required")
+	}
+	userToken, err := v.exchangeCodeForUserToken(ctx, code)
+	if err != nil {
+		return UserAuthorization{}, err
+	}
+	userID, err := v.getUserID(ctx, userToken)
+	if err != nil {
+		return UserAuthorization{}, err
+	}
+
+	type rawInstallation struct {
+		ID      int64 `json:"id"`
+		Account struct {
+			Login string `json:"login"`
+			Type  string `json:"type"`
+		} `json:"account"`
+	}
+	var installations []UserInstallation
+	err = eachUserItem(ctx, v, userToken, "/user/installations", "installations", func(item rawInstallation) bool {
+		installations = append(installations, UserInstallation{
+			ID:           item.ID,
+			AccountLogin: item.Account.Login,
+			AccountType:  item.Account.Type,
+		})
+		return true
+	})
+	if err != nil {
+		return UserAuthorization{}, err
+	}
+
+	var repos []UserRepository
+	for _, inst := range installations {
+		err = v.eachRepository(ctx, userToken, inst.ID, func(repo userRepository) bool {
+			repos = append(repos, UserRepository{
+				InstallationID: inst.ID,
+				ID:             repo.ID,
+				FullName:       repo.FullName,
+				DefaultBranch:  repo.DefaultBranch,
+				OwnerID:        repo.Owner.ID,
+				Private:        repo.Private,
+				Archived:       repo.Archived,
+				Admin:          repo.Permissions.Admin,
+			})
+			return true
+		})
+		if err != nil {
+			return UserAuthorization{}, err
+		}
+	}
+
+	return UserAuthorization{
+		GitHubUserID:  userID,
+		Installations: installations,
+		Repositories:  repos,
+	}, nil
+}
+
+func (v *InstallationVerifier) getUserID(ctx context.Context, userToken string) (int64, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, v.apiBaseURL+"/user", nil)
+	if err != nil {
+		return 0, fmt.Errorf("failed to build request for /user: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+userToken)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	var parsed struct {
+		ID int64 `json:"id"`
+	}
+	if err = v.do(req, "user lookup", &parsed); err != nil {
+		return 0, err
+	}
+	if parsed.ID <= 0 {
+		return 0, errors.New("GitHub /user response missing user id")
+	}
+	return parsed.ID, nil
 }
 
 // VerifyUserControlsInstallation exchanges the install-callback OAuth code for a
@@ -261,13 +378,19 @@ func (v *InstallationVerifier) eachInstallation(ctx context.Context, userToken s
 }
 
 type userRepository struct {
-	ID       int64  `json:"id"`
-	Name     string `json:"name"`
-	FullName string `json:"full_name"`
-	Private  bool   `json:"private"`
-	Owner    struct {
+	ID            int64  `json:"id"`
+	Name          string `json:"name"`
+	FullName      string `json:"full_name"`
+	DefaultBranch string `json:"default_branch"`
+	Private       bool   `json:"private"`
+	Archived      bool   `json:"archived"`
+	Owner         struct {
+		ID    int64  `json:"id"`
 		Login string `json:"login"`
 	} `json:"owner"`
+	Permissions struct {
+		Admin bool `json:"admin"`
+	} `json:"permissions"`
 }
 
 // eachRepository calls yield with the repositories that the user can access
@@ -317,10 +440,28 @@ func (v *InstallationVerifier) do(req *http.Request, what string, out any) error
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
+		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if isRateLimitedResponse(resp, string(bodyBytes)) {
+			return fmt.Errorf("%w: %s (HTTP %d)", ErrGitHubRateLimited, what, resp.StatusCode)
+		}
 		return fmt.Errorf("GitHub returned HTTP %d for %s", resp.StatusCode, what)
 	}
 	if err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out); err != nil {
 		return fmt.Errorf("failed to parse GitHub response for %s: %w", what, err)
 	}
 	return nil
+}
+
+func isRateLimitedResponse(resp *http.Response, body string) bool {
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return true
+	}
+	if resp.StatusCode != http.StatusForbidden {
+		return false
+	}
+	lower := strings.ToLower(body)
+	return strings.TrimSpace(resp.Header.Get("Retry-After")) != "" ||
+		strings.TrimSpace(resp.Header.Get("X-RateLimit-Remaining")) == "0" ||
+		strings.Contains(lower, "rate limit") ||
+		strings.Contains(lower, "abuse detection")
 }

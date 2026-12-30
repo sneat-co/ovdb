@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -72,6 +73,7 @@ type Minter struct {
 type installationTokenCacheKey struct {
 	installationID int64
 	repo           string
+	repositoryID   int64
 	permissions    string
 }
 
@@ -87,6 +89,13 @@ type cachedInstallationToken struct {
 type InstallationPermissions map[string]string
 
 var ContentsWritePermissions = InstallationPermissions{"contents": "write"}
+
+// AutoSavePermissions is the least-privilege permission set required to
+// inspect one repository by ID and commit allowlisted Space records.
+var AutoSavePermissions = InstallationPermissions{
+	"contents": "write",
+	"metadata": "read",
+}
 
 var RepositoryInspectionPermissions = InstallationPermissions{
 	"contents": "read",
@@ -197,11 +206,12 @@ func (m *Minter) AppJWT() (string, error) {
 	return signed, nil
 }
 
-// installationTokenRequest narrows the minted token to a single repo with
-// contents-only permission (least privilege at mint time).
+// installationTokenRequest narrows the minted token to a single repo (by name
+// or numeric ID) and exact permissions (least privilege at mint time).
 type installationTokenRequest struct {
-	Repositories []string          `json:"repositories"`
-	Permissions  map[string]string `json:"permissions"`
+	Repositories  []string          `json:"repositories,omitempty"`
+	RepositoryIDs []int64           `json:"repository_ids,omitempty"`
+	Permissions   map[string]string `json:"permissions"`
 }
 
 type installationTokenResponse struct {
@@ -212,8 +222,8 @@ type installationTokenResponse struct {
 // InstallationTokenError is returned by InstallationToken when GitHub rejects the
 // mint request with a non-201 status. It carries the HTTP status so callers can
 // distinguish an authoritative access failure (the grant is dead) from a
-// transient/server error that should not touch the grant. It never carries a
-// token value — a GitHub error response body has none.
+// transient/server/rate-limit error that should not touch the grant. It never
+// carries a token value — a GitHub error response body has none.
 type InstallationTokenError struct {
 	// StatusCode is the HTTP status GitHub returned.
 	StatusCode int
@@ -221,6 +231,11 @@ type InstallationTokenError struct {
 	InstallationID int64
 	// Body is the (token-free) GitHub error response body, for diagnostics.
 	Body string
+	// RateLimited is true when GitHub rejected the request due to primary or
+	// secondary rate limiting (HTTP 429 or rate-limited HTTP 403).
+	RateLimited bool
+	// WaitAfter is how long the caller should wait before retrying when RateLimited is true.
+	WaitAfter time.Duration
 }
 
 func (e *InstallationTokenError) Error() string {
@@ -230,10 +245,14 @@ func (e *InstallationTokenError) Error() string {
 
 // IsGrantRevoked reports whether the status means the Sneat platform's access is
 // authoritatively gone and the grant should be marked broken: 401 Unauthorized
-// (app JWT / installation rejected), 403 Forbidden (installation suspended), or
-// 404 Not Found (installation deleted or the repo removed from it). Other codes
-// (429, 5xx, network) are transient and must not flip the grant.
+// (app JWT / installation rejected), non-rate-limit 403 Forbidden (installation
+// suspended), or 404 Not Found (installation deleted or the repo removed from
+// it). Rate limits (429 or rate-limited 403) and other codes (5xx, network) are
+// transient and must not flip the grant.
 func (e *InstallationTokenError) IsGrantRevoked() bool {
+	if e.RateLimited {
+		return false
+	}
 	switch e.StatusCode {
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
 		return true
@@ -270,7 +289,60 @@ func (m *Minter) InstallationTokenForPermissions(ctx context.Context, installati
 		repo:           strings.ToLower(repo),
 		permissions:    permissionsKey,
 	}
+	return m.mintInstallationToken(ctx, installationID, cacheKey, installationTokenRequest{
+		Repositories: []string{name},
+		Permissions:  permissions,
+	})
+}
 
+// InstallationTokenForRepositoryID returns an installation access token scoped
+// to one repository identified by its numeric GitHub repository ID and the exact
+// requested permission set.
+func (m *Minter) InstallationTokenForRepositoryID(ctx context.Context, installationID, repositoryID int64, permissions InstallationPermissions) (string, error) {
+	if installationID <= 0 {
+		return "", fmt.Errorf("installationID must be a positive integer, got: %d", installationID)
+	}
+	if repositoryID <= 0 {
+		return "", fmt.Errorf("repositoryID must be a positive integer, got: %d", repositoryID)
+	}
+	permissionsKey, err := validateAndFingerprintPermissions(permissions)
+	if err != nil {
+		return "", err
+	}
+	cacheKey := installationTokenCacheKey{
+		installationID: installationID,
+		repositoryID:   repositoryID,
+		permissions:    permissionsKey,
+	}
+	return m.mintInstallationToken(ctx, installationID, cacheKey, installationTokenRequest{
+		RepositoryIDs: []int64{repositoryID},
+		Permissions:   permissions,
+	})
+}
+
+// RepositoryIDProvider returns a TokenProvider that mints installation tokens
+// scoped to one numeric repository ID and permission set.
+func (m *Minter) RepositoryIDProvider(installationID, repositoryID int64, permissions InstallationPermissions) TokenProvider {
+	return repositoryIDTokenProvider{
+		minter:         m,
+		installationID: installationID,
+		repositoryID:   repositoryID,
+		permissions:    permissions,
+	}
+}
+
+type repositoryIDTokenProvider struct {
+	minter         *Minter
+	installationID int64
+	repositoryID   int64
+	permissions    InstallationPermissions
+}
+
+func (p repositoryIDTokenProvider) Token(ctx context.Context) (string, error) {
+	return p.minter.InstallationTokenForRepositoryID(ctx, p.installationID, p.repositoryID, p.permissions)
+}
+
+func (m *Minter) mintInstallationToken(ctx context.Context, installationID int64, cacheKey installationTokenCacheKey, tokenReq installationTokenRequest) (string, error) {
 	m.mu.Lock()
 	cached, ok := m.cache[cacheKey]
 	m.mu.Unlock()
@@ -283,10 +355,7 @@ func (m *Minter) InstallationTokenForPermissions(ctx context.Context, installati
 		return "", err
 	}
 
-	body, _ := json.Marshal(installationTokenRequest{ // strings are always encoded
-		Repositories: []string{name},
-		Permissions:  permissions,
-	})
+	body, _ := json.Marshal(tokenReq) // plain string/int64 fields always encode
 
 	url := fmt.Sprintf("%s/app/installations/%d/access_tokens", m.apiBaseURL, installationID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
@@ -310,14 +379,16 @@ func (m *Minter) InstallationTokenForPermissions(ctx context.Context, installati
 	}
 	if resp.StatusCode != http.StatusCreated {
 		// Never log/return token values — the body of an error response has none.
-		// Returned as a typed error so the provider can tell an *authoritative*
-		// access loss (401/403/404 → mark the grant broken, "lazy failure is
-		// authoritative" per Decision 3.3/6) apart from a transient error
-		// (5xx / rate limit) that must NOT flip the grant.
+		// Returned as a typed error so callers can distinguish authoritative
+		// access loss (401/non-rate-limit-403/404) from rate limits or 5xx.
+		trimmedBody := strings.TrimSpace(string(respBody))
+		rateLimited, waitAfter := detectTokenRateLimit(resp, trimmedBody, m.now())
 		return "", &InstallationTokenError{
 			StatusCode:     resp.StatusCode,
 			InstallationID: installationID,
-			Body:           strings.TrimSpace(string(respBody)),
+			Body:           trimmedBody,
+			RateLimited:    rateLimited,
+			WaitAfter:      waitAfter,
 		}
 	}
 	var tokenResponse installationTokenResponse
@@ -335,6 +406,37 @@ func (m *Minter) InstallationTokenForPermissions(ctx context.Context, installati
 	}
 	m.mu.Unlock()
 	return tokenResponse.Token, nil
+}
+
+func detectTokenRateLimit(resp *http.Response, body string, now time.Time) (bool, time.Duration) {
+	if resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusForbidden {
+		return false, 0
+	}
+	lowerBody := strings.ToLower(body)
+	retryAfter := strings.TrimSpace(resp.Header.Get("Retry-After"))
+	remainingZero := strings.TrimSpace(resp.Header.Get("X-RateLimit-Remaining")) == "0"
+	mentionsLimit := strings.Contains(lowerBody, "rate limit") || strings.Contains(lowerBody, "abuse detection")
+	if resp.StatusCode == http.StatusForbidden && retryAfter == "" && !remainingZero && !mentionsLimit {
+		return false, 0
+	}
+	return true, parseTokenRateLimitWait(resp, now)
+}
+
+func parseTokenRateLimitWait(resp *http.Response, now time.Time) time.Duration {
+	if raw := strings.TrimSpace(resp.Header.Get("Retry-After")); raw != "" {
+		if secs, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			return max(time.Duration(secs)*time.Second, 0)
+		}
+		if t, err := http.ParseTime(raw); err == nil {
+			return max(t.Sub(now), 0)
+		}
+	}
+	if raw := strings.TrimSpace(resp.Header.Get("X-RateLimit-Reset")); raw != "" {
+		if unixSec, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			return max(time.Unix(unixSec, 0).Sub(now), 0)
+		}
+	}
+	return time.Minute
 }
 
 func validateAndFingerprintPermissions(permissions InstallationPermissions) (string, error) {

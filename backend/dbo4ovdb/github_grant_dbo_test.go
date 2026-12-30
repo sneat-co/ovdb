@@ -26,6 +26,16 @@ func TestGitHubGrantDbo_Validate_valid(t *testing.T) {
 			t.Errorf("expected valid grant with status=%s, got: %v", status, err)
 		}
 	}
+	// Old grants without repositoryID stay valid, and grants with auto-save metadata are valid.
+	withAutoSave := validGrant()
+	withAutoSave.AutoSave = true
+	withAutoSave.RepositoryID = 42
+	withAutoSave.OwnerID = 1001
+	withAutoSave.LastSavedAt = time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	withAutoSave.LastCommit = "abc123"
+	if err := withAutoSave.Validate(); err != nil {
+		t.Errorf("expected valid auto-save grant, got: %v", err)
+	}
 }
 
 func TestGitHubGrantDbo_Validate_invalid(t *testing.T) {
@@ -46,6 +56,8 @@ func TestGitHubGrantDbo_Validate_invalid(t *testing.T) {
 		{"unknown status", func(g *GitHubGrantDbo) { g.Status = "banana" }},
 		{"missing createdAt", func(g *GitHubGrantDbo) { g.CreatedAt = time.Time{} }},
 		{"missing createdBy", func(g *GitHubGrantDbo) { g.CreatedBy = "" }},
+		{"negative repositoryID", func(g *GitHubGrantDbo) { g.RepositoryID = -1 }},
+		{"negative ownerID", func(g *GitHubGrantDbo) { g.OwnerID = -1 }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

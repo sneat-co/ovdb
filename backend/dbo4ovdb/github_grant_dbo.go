@@ -22,6 +22,13 @@ const (
 	// GitHubGrantStatusBroken means the last attempt to use the grant failed
 	// (e.g. the GitHub App was uninstalled or the repo removed from the installation).
 	GitHubGrantStatusBroken = "broken"
+
+	// Stable short failure codes recorded in GitHubGrantDbo.LastFailure.
+	GitHubGrantFailureNotPrivate   = "not_private"
+	GitHubGrantFailureOwnerChanged = "owner_changed"
+	GitHubGrantFailureNoAccess     = "no_access"
+	GitHubGrantFailureArchived     = "archived"
+	GitHubGrantFailureProtected    = "protected"
 )
 
 // repoRegexp validates "owner/name" GitHub repository references.
@@ -84,6 +91,23 @@ type GitHubGrantDbo struct {
 	// LastVerifyDivergences is the number of divergences found at LastVerifiedAt
 	// (0 when in sync). Lets the UI show "N records out of sync" without re-running.
 	LastVerifyDivergences int `json:"lastVerifyDivergences,omitempty" firestore:"lastVerifyDivergences,omitempty"`
+
+	// AutoSave enables automatic commits to the connected repository whenever
+	// allowlisted Space records change.
+	AutoSave bool `json:"autoSave,omitempty" firestore:"autoSave,omitempty"`
+
+	// RepositoryID is the numeric GitHub repository ID (survives renames).
+	RepositoryID int64 `json:"repositoryID,omitempty" firestore:"repositoryID,omitempty"`
+
+	// OwnerID is the numeric GitHub user/organisation ID that owned the repository
+	// when connected. Saving stops if the owner changes.
+	OwnerID int64 `json:"ownerID,omitempty" firestore:"ownerID,omitempty"`
+
+	// LastSavedAt is when the last automatic save commit succeeded.
+	LastSavedAt time.Time `json:"lastSavedAt,omitempty" firestore:"lastSavedAt,omitempty"`
+
+	// LastCommit is the Git commit SHA of the last automatic save commit.
+	LastCommit string `json:"lastCommit,omitempty" firestore:"lastCommit,omitempty"`
 }
 
 // Validate returns an error if the grant record is not valid.
@@ -93,6 +117,12 @@ func (v *GitHubGrantDbo) Validate() error {
 	}
 	if v.InstallationID <= 0 {
 		return validation.NewErrBadRecordFieldValue("installationID", fmt.Sprintf("must be a positive integer, got: %d", v.InstallationID))
+	}
+	if v.RepositoryID < 0 {
+		return validation.NewErrBadRecordFieldValue("repositoryID", fmt.Sprintf("must be non-negative, got: %d", v.RepositoryID))
+	}
+	if v.OwnerID < 0 {
+		return validation.NewErrBadRecordFieldValue("ownerID", fmt.Sprintf("must be non-negative, got: %d", v.OwnerID))
 	}
 	if err := ValidateRepo(v.Repo); err != nil {
 		return err

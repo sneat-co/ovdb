@@ -50,60 +50,6 @@ func grantResponse() facade4ovdb.GitHubGrantResponse {
 	return facade4ovdb.GitHubGrantResponse{Grant: grant}
 }
 
-func TestHttpPostSetGitHubGrant(t *testing.T) {
-	mockVerify(t)
-	original := setGitHubGrant
-	t.Cleanup(func() { setGitHubGrant = original })
-
-	tests := []struct {
-		name           string
-		mockError      error
-		expectedStatus int
-	}{
-		{"success", nil, http.StatusOK},
-		{"facade error", errors.New("some error"), http.StatusInternalServerError},
-		{"unauthorized", facade.ErrUnauthorized, http.StatusUnauthorized},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var gotRequest facade4ovdb.SetGitHubGrantRequest
-			setGitHubGrant = func(ctx facade.ContextWithUser, request facade4ovdb.SetGitHubGrantRequest) (facade4ovdb.GitHubGrantResponse, error) {
-				gotRequest = request
-				if tt.mockError != nil {
-					return facade4ovdb.GitHubGrantResponse{}, tt.mockError
-				}
-				return grantResponse(), nil
-			}
-			body, _ := json.Marshal(facade4ovdb.SetGitHubGrantRequest{
-				SpaceRequest:   dto4spaceus.SpaceRequest{SpaceID: "space1"},
-				InstallationID: 42,
-				Repo:           "owner/repo",
-			})
-			req := httptest.NewRequest(http.MethodPost, "/v0/ovdb/set_github_grant", bytes.NewReader(body))
-			req.Header.Set("Content-Type", "application/json")
-			w := httptest.NewRecorder()
-
-			httpPostSetGitHubGrant(w, req)
-
-			if w.Code != tt.expectedStatus {
-				t.Errorf("expected status %d, got %d: %s", tt.expectedStatus, w.Code, w.Body.String())
-			}
-			if gotRequest.SpaceID != "space1" || gotRequest.InstallationID != 42 || gotRequest.Repo != "owner/repo" {
-				t.Errorf("facade got unexpected request: %+v", gotRequest)
-			}
-			if tt.mockError == nil {
-				var response facade4ovdb.GitHubGrantResponse
-				if err := json.NewDecoder(w.Body).Decode(&response); err != nil {
-					t.Fatalf("failed to decode response: %v", err)
-				}
-				if response.Grant == nil || response.Grant.InstallationID != 42 {
-					t.Errorf("unexpected response: %+v", response)
-				}
-			}
-		})
-	}
-}
-
 func TestHttpGetGitHubGrant(t *testing.T) {
 	mockVerify(t)
 	original := getGitHubGrant
