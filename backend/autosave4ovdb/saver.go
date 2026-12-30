@@ -103,11 +103,6 @@ func (s *Saver) Run(ctx context.Context, task Task) error {
 	if !isGrantConnected(grantEntry.Data) {
 		return nil
 	}
-	// Until something has been saved, every run is a full one. Otherwise a lost
-	// first save would leave the repository with only the records changed since.
-	if grantEntry.Data.LastSavedAt.IsZero() {
-		task.Full = true
-	}
 	// At most one commit every 10 seconds for a Space: a normal run whose grant
 	// saved less than 10 seconds ago requeues for the remaining time without
 	// touching GitHub or pending records.
@@ -134,7 +129,7 @@ func (s *Saver) Run(ctx context.Context, task Task) error {
 		return s.handleError(ctx, db, grantEntry.Data, task, err)
 	}
 	if task.Full {
-		return s.runFull(ctx, db, grantEntry.Data, committer, task)
+		return s.runFull(ctx, db, grantEntry.Data, committer, task, task)
 	}
 	return s.runNormal(ctx, db, grantEntry.Data, committer, task)
 }
@@ -153,11 +148,13 @@ func (s *Saver) runNormal(ctx context.Context, db dal.DB, grant *dbo4ovdb.GitHub
 			return s.handleError(ctx, db, grant, task, err)
 		}
 
-		// A wildcard waiting record escalates directly to a full save.
+		// A wildcard waiting record escalates directly to a full save. The marker stays
+		// until that save has finished, so a failed attempt is retried as this normal
+		// run: it ends at once if another run has saved everything meanwhile.
 		if _, found, err := readPendingVersion(ctx, db, spaceID, WildcardPath); err != nil {
 			return err
 		} else if found {
-			return s.runFull(ctx, db, grant, committer, Task{SpaceID: spaceID, Full: true, Attempt: task.Attempt})
+			return s.runFull(ctx, db, grant, committer, Task{SpaceID: spaceID, Full: true}, task)
 		}
 
 		items, err := readPendingRecords(ctx, db, spaceID, s.batchSize+1)
@@ -253,7 +250,9 @@ type fullCursor struct {
 
 const phaseCleanup = 5
 
-func (s *Saver) runFull(ctx context.Context, db dal.DB, grant *dbo4ovdb.GitHubGrantDbo, committer Committer, task Task) error {
+// runFull saves one batch of the whole Space. retry is the task to queue again
+// when this batch fails.
+func (s *Saver) runFull(ctx context.Context, db dal.DB, grant *dbo4ovdb.GitHubGrantDbo, committer Committer, task, retry Task) error {
 	spaceID := task.SpaceID
 	var cur fullCursor
 	if task.Cursor != "" {
@@ -268,7 +267,7 @@ func (s *Saver) runFull(ctx context.Context, db dal.DB, grant *dbo4ovdb.GitHubGr
 		// Read Head FIRST on every batch so we never commit on a stale tree.
 		head, err := committer.Head(ctx)
 		if err != nil {
-			return s.handleError(ctx, db, grant, task, err)
+			return s.handleError(ctx, db, grant, retry, err)
 		}
 
 		nextCur := cur
@@ -436,10 +435,11 @@ func (s *Saver) runFull(ctx context.Context, db dal.DB, grant *dbo4ovdb.GitHubGr
 				if retries < maxHeadMovedRetries {
 					continue
 				}
-				return s.requeue(ctx, Task{SpaceID: spaceID, Full: true, Cursor: task.Cursor, Attempt: task.Attempt + 1}, NormalEnqueueDelay)
+				retry.Attempt++
+				return s.requeue(ctx, retry, NormalEnqueueDelay)
 			}
 			if err != nil {
-				return s.handleError(ctx, db, grant, task, err)
+				return s.handleError(ctx, db, grant, retry, err)
 			}
 		}
 
@@ -645,10 +645,7 @@ func (s *Saver) handleError(ctx context.Context, db dal.DB, grant *dbo4ovdb.GitH
 
 	// Do not multiply retry chains when the grant was already broken at start:
 	// the chain that started when it broke is still running and saves all waiting records.
-	// Before the first save that chain is a full one too. A full save already under
-	// way (it has a cursor) must always continue.
-	startsChain := task.Attempt == 0 && task.Cursor == "" && (!task.Full || grant.LastSavedAt.IsZero())
-	if brokenFailure && grant.Status == dbo4ovdb.GitHubGrantStatusBroken && startsChain {
+	if brokenFailure && grant.Status == dbo4ovdb.GitHubGrantStatusBroken && !task.Full && task.Attempt == 0 {
 		return nil
 	}
 

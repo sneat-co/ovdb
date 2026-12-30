@@ -303,6 +303,16 @@ func (s *DALStore) ChooseRepo(ctx context.Context, spaceID, sessionID, userID st
 		if err := tx.Set(ctx, grantEntry.Record); err != nil {
 			return err
 		}
+		// The whole Space waits to be saved from the moment it is connected, so the
+		// first save is not lost when its task cannot be queued.
+		everything := &autosave4ovdb.PendingRecord{
+			Path:      autosave4ovdb.WildcardPath,
+			Version:   fmt.Sprintf("connected-%d", now.UnixNano()),
+			ChangedAt: now,
+		}
+		if err := tx.Set(ctx, record.NewRecordWithData(autosave4ovdb.PendingKey(spaceID, autosave4ovdb.WildcardPath), everything)); err != nil {
+			return err
+		}
 		cp := *grantEntry.Data
 		outGrant = &cp
 		return nil

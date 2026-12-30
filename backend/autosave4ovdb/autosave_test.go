@@ -1757,50 +1757,51 @@ func TestTaskJSONSessionField(t *testing.T) {
 	}
 }
 
-// Until something has been saved, a normal run saves the whole Space, so a lost
-// first save cannot leave only the changed records in the repository.
-func TestNormalRunBeforeFirstSaveSavesEverything(t *testing.T) {
+// The marker written on connecting makes a normal run save everything. While that
+// fails, retries stay normal runs, so they end cheaply once one of them succeeds.
+func TestWildcardRunSavesEverythingAndRetriesAsNormalRun(t *testing.T) {
 	repo := newFakeRepo(42, 1001)
-	db, q, obs, saver, _ := newTestHarness(t, repo)
+	db, q, _, saver, now := newTestHarness(t, repo)
 	putNeverSavedGrant(t, db, "fam1", dbo4ovdb.GitHubGrantDbo{
 		Status: dbo4ovdb.GitHubGrantStatusActive, AutoSave: true, RepositoryID: 42, OwnerID: 1001,
 	})
 	putRecord(t, db, nil, "fam1", "", map[string]any{"type": "family", "title": "Smiths"})
 	putRecord(t, db, nil, "fam1", "listus/lists/old", map[string]any{"title": "Old"})
-	putRecord(t, db, obs, "fam1", "listus/lists/new", map[string]any{"title": "New"})
-
-	if err := saver.Run(context.Background(), Task{SpaceID: "fam1"}); err != nil {
+	if err := db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(ctx, record.NewRecordWithData(PendingKey("fam1", WildcardPath), &PendingRecord{Path: WildcardPath, Version: "v", ChangedAt: baseNow}))
+	}); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"old", "new"} {
-		if _, ok := repo.file("sneat/spaces/fam1/listus/lists/" + name + ".yaml"); !ok {
-			t.Fatalf("%s was not saved; files: %v", name, repo.allPaths())
+
+	repo.headErr = errors.New("GitHub is down")
+	for range 3 {
+		if err := saver.Run(context.Background(), Task{SpaceID: "fam1"}); err != nil {
+			t.Fatal(err)
 		}
 	}
-
-	// While the first save keeps failing, only its own chain is retried.
-	repo.noAccess = true
-	for _, tc := range []struct {
-		name string
-		task Task
-		want int
-	}{
-		{"new_change", Task{SpaceID: "fam1"}, 0},
-		{"second_full_run", Task{SpaceID: "fam1", Full: true}, 0},
-		{"full_save_under_way", Task{SpaceID: "fam1", Full: true, Cursor: `{"s":true}`}, 1},
-		{"retry", Task{SpaceID: "fam1", Full: true, Attempt: 1}, 1},
-	} {
-		putNeverSavedGrant(t, db, "fam1", dbo4ovdb.GitHubGrantDbo{
-			Status: dbo4ovdb.GitHubGrantStatusBroken, LastFailure: dbo4ovdb.GitHubGrantFailureNoAccess,
-			AutoSave: true, RepositoryID: 42, OwnerID: 1001,
-		})
-		q.items = nil
-		if err := saver.Run(context.Background(), tc.task); err != nil {
-			t.Fatalf("%s: %v", tc.name, err)
+	retries := q.snapshot()
+	if len(retries) != 3 {
+		t.Fatalf("queued %+v, want 3 retries", retries)
+	}
+	repo.headErr = nil
+	q.items = nil
+	for _, it := range retries {
+		if it.task.Full || it.task.Attempt != 1 {
+			t.Fatalf("retry = %+v, want a normal run", it.task)
 		}
-		if got := q.snapshot(); len(got) != tc.want {
-			t.Fatalf("%s: queued %+v, want %d", tc.name, got, tc.want)
+		*now = now.Add(minCommitInterval)
+		if err := saver.Run(context.Background(), it.task); err != nil {
+			t.Fatal(err)
 		}
+	}
+	if _, ok := repo.file("sneat/spaces/fam1/listus/lists/old.yaml"); !ok {
+		t.Fatalf("the record from before connecting was not saved: %v", repo.allPaths())
+	}
+	if got := len(repo.allMessages()); got != 1 {
+		t.Fatalf("commits = %d, want 1", got)
+	}
+	if got := q.snapshot(); len(got) != 0 {
+		t.Fatalf("queued %+v, want nothing", got)
 	}
 }
 

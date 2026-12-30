@@ -449,6 +449,13 @@ func TestHappyPathFirstInstallAndExistingInstall(t *testing.T) {
 		t.Fatalf("grant = %+v", g)
 	}
 
+	// Connecting also marks the whole Space as waiting, so a lost first save is not forgotten.
+	var everything autosave4ovdb.PendingRecord
+	if err := db.Get(ctx, record.NewRecordWithData(autosave4ovdb.PendingKey("fam1", autosave4ovdb.WildcardPath), &everything)); err != nil ||
+		everything.Path != autosave4ovdb.WildcardPath || everything.Version == "" || !status.Waiting {
+		t.Fatalf("waiting marker = (%+v, %v), status = %+v", everything, err, status)
+	}
+
 	// RepoChoices on an already-chosen session fails with session_expired.
 	_, err = svc.RepoChoices(ctx, "admin1", "fam1", completed2.SessionID)
 	assertReason(t, err, ReasonSessionExpired)
@@ -827,7 +834,7 @@ func TestStatusStatesPermissionsAndOneMinuteThrottle(t *testing.T) {
 	}
 }
 
-// A first save that could not be queued is queued again by the status page.
+// The status page queues the first save again only when its own task was probably lost.
 func TestStatusQueuesLostFirstSave(t *testing.T) {
 	db, _, _, _, q, svc, now := newTestEnv(t)
 	ctx := context.Background()
@@ -835,12 +842,13 @@ func TestStatusQueuesLostFirstSave(t *testing.T) {
 		InstallationID: 1, Repo: "alice/v", Branch: "main", Status: dbo4ovdb.GitHubGrantStatusActive,
 		AutoSave: true, RepositoryID: 42, OwnerID: 1001, UpdatedAt: *now,
 	})
+	seedPending(t, db, "fam1", autosave4ovdb.WildcardPath)
 	for _, step := range []struct {
 		after time.Duration
 		want  int
 	}{{firstSaveGrace - time.Second, 0}, {time.Second, 1}, {time.Second, 1}} {
 		*now = now.Add(step.after)
-		if st, err := svc.Status(ctx, "member1", "fam1"); err != nil || st.State != StateFirstSave || st.Waiting {
+		if st, err := svc.Status(ctx, "member1", "fam1"); err != nil || st.State != StateFirstSave || !st.Waiting {
 			t.Fatalf("status = (%+v, %v)", st, err)
 		}
 		if len(q.tasks) != step.want {
