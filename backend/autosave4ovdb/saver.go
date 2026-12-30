@@ -103,16 +103,6 @@ func (s *Saver) Run(ctx context.Context, task Task) error {
 	if !isGrantConnected(grantEntry.Data) {
 		return nil
 	}
-	// At most one commit every 10 seconds for a Space: a normal run whose grant
-	// saved less than 10 seconds ago requeues for the remaining time without
-	// touching GitHub or pending records.
-	if !task.Full {
-		since := s.now().UTC().Sub(grantEntry.Data.LastSavedAt.UTC())
-		if since < minCommitInterval {
-			wait := minCommitInterval - max(since, 0)
-			return s.requeue(ctx, task, wait)
-		}
-	}
 	// Every change queues its own run and one run saves them all, so most runs
 	// find nothing left and must end before they call GitHub.
 	if !task.Full {
@@ -122,6 +112,13 @@ func (s *Saver) Run(ctx context.Context, task Task) error {
 		}
 		if len(waiting) == 0 {
 			return nil
+		}
+		// At most one commit every 10 seconds for a Space: a normal run whose grant
+		// saved less than 10 seconds ago requeues for the remaining time without
+		// touching GitHub.
+		since := s.now().UTC().Sub(grantEntry.Data.LastSavedAt.UTC())
+		if since < minCommitInterval {
+			return s.requeue(ctx, task, minCommitInterval-max(since, 0))
 		}
 	}
 	committer, err := s.committerFactory(ctx, grantEntry.Data)
@@ -148,18 +145,19 @@ func (s *Saver) runNormal(ctx context.Context, db dal.DB, grant *dbo4ovdb.GitHub
 			return s.handleError(ctx, db, grant, task, err)
 		}
 
-		// A wildcard waiting record escalates directly to a full save. The marker stays
-		// until that save has finished, so a failed attempt is retried as this normal
-		// run: it ends at once if another run has saved everything meanwhile.
+		items, err := readPendingRecords(ctx, db, spaceID, s.batchSize+1)
+		if err != nil {
+			return err
+		}
+		// A wildcard waiting record escalates directly to a full save. Look for it after
+		// reading the list, so that one in the list is never taken for a record and
+		// removed without saving everything. The marker stays until that save has
+		// finished, so a failed attempt is retried as this normal run: it ends at once
+		// if another run has saved everything meanwhile.
 		if _, found, err := readPendingVersion(ctx, db, spaceID, WildcardPath); err != nil {
 			return err
 		} else if found {
 			return s.runFull(ctx, db, grant, committer, Task{SpaceID: spaceID, Full: true}, task)
-		}
-
-		items, err := readPendingRecords(ctx, db, spaceID, s.batchSize+1)
-		if err != nil {
-			return err
 		}
 		if len(items) == 0 {
 			return nil
@@ -241,11 +239,10 @@ func (s *Saver) runNormal(ctx context.Context, db dal.DB, grant *dbo4ovdb.GitHub
 }
 
 type fullCursor struct {
-	Phase          int    `json:"p,omitempty"`
-	AfterID        string `json:"a,omitempty"`
-	Started        bool   `json:"s,omitempty"`
-	StarVersion    string `json:"sv,omitempty"`
-	HasMorePending bool   `json:"mp,omitempty"`
+	Phase       int    `json:"p,omitempty"`
+	AfterID     string `json:"a,omitempty"`
+	Started     bool   `json:"s,omitempty"`
+	StarVersion string `json:"sv,omitempty"`
 }
 
 const phaseCleanup = 5
@@ -284,7 +281,6 @@ func (s *Saver) runFull(ctx context.Context, db dal.DB, grant *dbo4ovdb.GitHubGr
 			return err
 		}
 		if len(pendingItems) > MaxBatchFiles {
-			nextCur.HasMorePending = true
 			pendingItems = pendingItems[:MaxBatchFiles]
 		}
 		pendingByPath := make(map[string]pendingItem, len(pendingItems))
@@ -455,7 +451,7 @@ func (s *Saver) runFull(ctx context.Context, db dal.DB, grant *dbo4ovdb.GitHubGr
 			})
 		}
 
-		stillOwned, anyVersionChanged, err := s.deletePendingIfUnchanged(ctx, db, spaceID, grant, covered)
+		stillOwned, _, err := s.deletePendingIfUnchanged(ctx, db, spaceID, grant, covered)
 		if err != nil {
 			return err
 		}
@@ -469,7 +465,13 @@ func (s *Saver) runFull(ctx context.Context, db dal.DB, grant *dbo4ovdb.GitHubGr
 			encoded, _ := json.Marshal(nextCur)
 			return s.requeue(ctx, Task{SpaceID: spaceID, Full: true, Cursor: string(encoded)}, NormalEnqueueDelay)
 		}
-		if anyVersionChanged || nextCur.HasMorePending {
+		// Records can still wait: changed during this save, more than one batch reads, or
+		// deleted before it, so that neither a record nor a file led to them.
+		left, err := readPendingRecords(ctx, db, spaceID, 1)
+		if err != nil {
+			return err
+		}
+		if len(left) > 0 {
 			return s.requeue(ctx, Task{SpaceID: spaceID}, NormalEnqueueDelay)
 		}
 		return nil
@@ -624,38 +626,36 @@ func (s *Saver) handleError(ctx context.Context, db dal.DB, grant *dbo4ovdb.GitH
 		}
 	}
 
-	brokenFailure := false
+	failure := ""
 	switch {
 	case errors.Is(err, save4ovdb.ErrNotPrivate):
 		return s.recordGrantFailure(ctx, db, task.SpaceID, grant, dbo4ovdb.GitHubGrantFailureNotPrivate, true)
 	case errors.Is(err, save4ovdb.ErrOwnerChanged):
 		return s.recordGrantFailure(ctx, db, task.SpaceID, grant, dbo4ovdb.GitHubGrantFailureOwnerChanged, true)
 	case errors.Is(err, save4ovdb.ErrNoAccess):
-		if gErr := s.recordGrantFailure(ctx, db, task.SpaceID, grant, dbo4ovdb.GitHubGrantFailureNoAccess, false); gErr != nil {
-			return gErr
-		}
-		brokenFailure = true
+		failure = dbo4ovdb.GitHubGrantFailureNoAccess
 	case errors.Is(err, save4ovdb.ErrArchived):
-		if gErr := s.recordGrantFailure(ctx, db, task.SpaceID, grant, dbo4ovdb.GitHubGrantFailureArchived, false); gErr != nil {
-			return gErr
-		}
-		brokenFailure = true
+		failure = dbo4ovdb.GitHubGrantFailureArchived
 	case errors.Is(err, save4ovdb.ErrProtected):
-		if gErr := s.recordGrantFailure(ctx, db, task.SpaceID, grant, dbo4ovdb.GitHubGrantFailureProtected, false); gErr != nil {
-			return gErr
-		}
-		brokenFailure = true
+		failure = dbo4ovdb.GitHubGrantFailureProtected
 	}
 
 	// Do not multiply retry chains when the grant was already broken at start:
 	// the chain that started when it broke is still running and saves all waiting records.
-	if brokenFailure && grant.Status == dbo4ovdb.GitHubGrantStatusBroken && !task.Full && task.Attempt == 0 {
+	hasChain := failure != "" && grant.Status == dbo4ovdb.GitHubGrantStatusBroken && !task.Full && task.Attempt == 0
+	if !hasChain {
+		// Queue first: if the grant were marked broken and queueing then failed, the
+		// repeated task would believe that a chain exists and end it.
+		next := task
+		next.Attempt++
+		if err := s.requeue(ctx, next, retryDelay(task.Attempt)); err != nil {
+			return err
+		}
+	}
+	if failure == "" {
 		return nil
 	}
-
-	next := task
-	next.Attempt++
-	return s.requeue(ctx, next, retryDelay(task.Attempt))
+	return s.recordGrantFailure(ctx, db, task.SpaceID, grant, failure, false)
 }
 
 func (s *Saver) requeue(ctx context.Context, task Task, delay time.Duration) error {

@@ -12,7 +12,8 @@
 //	Asset       | ext/assetus/assets/{id}                  | assetus/assets/{id}.yaml                       | name, description, category, type, status, condition, notes, location, tags, acquisitionDate, yearOfBuild, dateOfBuild, dateOfPurchase, dateInsuredTill, dateCertifiedTill, purchasePrice.{currency,value}, estimatedValue.{currency,value}, groupID, parentAssetID, sameAssetID, relatedAs, extra.{make,model,regNumber (vehicles only),nctExpires,taxExpires,nextServiceDue,warrantyExpiresOn,installedOn,issuedOn,effectiveFrom,expiresOn,renewalDate,contractEndsOn,appraisalDate,coversAssetID,insuredAssetID,rent_price.{currency,value},monthlyCost.{currency,value},renewalCost.{currency,value},appraisedValue.{currency,value},insuredValue.{currency,value}}
 //	List        | ext/listus/lists/{id}                    | listus/lists/{id}.yaml                         | type, title, emoji, items[].{title,status,quantity,unit,currency,regularUnitPriceMinor,tmdbID,year}
 //
-// Asset records with visibility == "private" are omitted unless spaceType == "personal".
+// Asset records with visibility == "private" are omitted unless spaceType == "personal"
+// (or its older name "private"), and those with category == "debt" always.
 // Related links to "assetus" are omitted unless spaceType == "personal".
 // Extension record paths are accepted both with and without the "ext/" prefix.
 package save4ovdb
@@ -30,6 +31,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/sneat-co/sneat-go-core/coretypes"
 	"gopkg.in/yaml.v3"
 )
 
@@ -90,7 +92,8 @@ func RecordFile(spaceID, spaceType, recordPath string, data map[string]any) (Fil
 	if err != nil || !ok {
 		return File{}, false, err
 	}
-	includeAssetLinks := spaceType == "personal"
+	// Older Personal Spaces are stored with the type "private".
+	includeAssetLinks := coretypes.CanonicalSpaceType(coretypes.SpaceType(spaceType)) == coretypes.SpaceTypePersonal
 	switch kind {
 	case kindSpace:
 		doc := buildSpaceDoc(data)
@@ -117,6 +120,9 @@ func RecordFile(spaceID, spaceType, recordPath string, data map[string]any) (Fil
 		return File{Path: path, Content: content}, true, err
 
 	case kindAsset:
+		if readString(data, "category") == "debt" {
+			return File{}, false, nil // debts are not saved, in whatever record they are kept
+		}
 		if readString(data, "visibility") == "private" && !includeAssetLinks {
 			return File{}, false, nil
 		}

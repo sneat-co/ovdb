@@ -1016,6 +1016,15 @@ func TestRecordFile_AssetVehicleDocumentAndVisibility(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("private asset in personal space = (ok=%v, err=%v), want (true, nil)", ok, err)
 	}
+	// Older Personal Spaces are stored with the type "private".
+	if gotOld, ok, err := RecordFile("personal1", "private", "ext/assetus/assets/a_priv", privAsset); err != nil || !ok || string(gotOld.Content) != string(gotPersonal.Content) {
+		t.Fatalf("private asset in an older personal space = (%s, %v, %v)", gotOld.Content, ok, err)
+	}
+	for _, spaceType := range []string{"family", "personal"} {
+		if _, ok, err := RecordFile("s1", spaceType, "ext/assetus/assets/a_debt", map[string]any{"name": "Loan", "category": "debt"}); err != nil || ok {
+			t.Fatalf("debt in a %s space = (ok=%v, err=%v), want (false, nil)", spaceType, ok, err)
+		}
+	}
 	if gotPersonal.Path != "sneat/spaces/personal1/assetus/assets/a_priv.yaml" {
 		t.Fatalf("Path = %q", gotPersonal.Path)
 	}

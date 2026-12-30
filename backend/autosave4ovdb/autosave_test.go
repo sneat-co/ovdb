@@ -1562,9 +1562,9 @@ func TestFullRunReadCostFor300RecordsAndOver401Pending(t *testing.T) {
 		if err := saver.Run(context.Background(), Task{SpaceID: "fam1", Full: true}); err != nil {
 			t.Fatalf("full run: %v", err)
 		}
-		// At most 401 pending records read + 1 list record = <= 402 query records.
-		if cdb.queryRecs.Load() > 402 {
-			t.Fatalf("expected at most 401 pending + 1 list read, got %d", cdb.queryRecs.Load())
+		// At most 401 waiting records + 1 list record + 1 check for what is left.
+		if cdb.queryRecs.Load() > 403 {
+			t.Fatalf("expected at most 401 pending + 1 list read + 1 check, got %d", cdb.queryRecs.Load())
 		}
 		// Full run must queue a normal run at its end for unread pending records.
 		got := q.snapshot()
@@ -1925,5 +1925,132 @@ func TestFullRunCleanupReadsAreLimitedPerBatch(t *testing.T) {
 	// All records, the Space and README.
 	if got := len(repo.allPaths()); got != records+2 {
 		t.Fatalf("files = %d, want %d", got, records+2)
+	}
+}
+
+func putMarkers(t *testing.T, db dal.DB, spaceID string, paths ...string) {
+	t.Helper()
+	if err := db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		for _, p := range paths {
+			if err := tx.Set(ctx, record.NewRecordWithData(PendingKey(spaceID, p), &PendingRecord{Path: p, Version: "v", ChangedAt: baseNow})); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A record created and deleted before a full save leaves only its waiting marker.
+// The full save meets neither a record nor a file, so a normal run must follow.
+func TestFullRunQueuesNormalRunForLeftoverMarkers(t *testing.T) {
+	repo := newFakeRepo(42, 1001)
+	db, q, _, saver, now := newTestHarness(t, repo)
+	putGrant(t, db, "fam1", dbo4ovdb.GitHubGrantDbo{
+		Status: dbo4ovdb.GitHubGrantStatusActive, AutoSave: true, RepositoryID: 42, OwnerID: 1001,
+	})
+	putRecord(t, db, nil, "fam1", "", map[string]any{"type": "family", "title": "Smiths"})
+	putMarkers(t, db, "fam1", WildcardPath, "listus/lists/short_lived")
+	if err := saver.Run(context.Background(), Task{SpaceID: "fam1", Full: true}); err != nil {
+		t.Fatal(err)
+	}
+	next, ok := q.pop()
+	if !ok || next.task.Full {
+		t.Fatalf("next = (%+v, %v), want a normal run", next, ok)
+	}
+	*now = now.Add(next.delay)
+	if err := saver.Run(context.Background(), next.task); err != nil {
+		t.Fatal(err)
+	}
+	if pending, queued := listPending(t, db, "fam1"), q.snapshot(); len(pending) != 0 || len(queued) != 0 {
+		t.Fatalf("waiting = %+v, queued = %+v, want nothing", pending, queued)
+	}
+}
+
+// When queueing the retry fails, the queue repeats the same task. It must not
+// find the grant already broken and end the only chain there is.
+func TestRetryChainSurvivesQueueFailure(t *testing.T) {
+	repo := newFakeRepo(42, 1001)
+	repo.noAccess = true
+	db, q, obs, saver, _ := newTestHarness(t, repo)
+	putGrant(t, db, "fam1", dbo4ovdb.GitHubGrantDbo{
+		Status: dbo4ovdb.GitHubGrantStatusActive, AutoSave: true, RepositoryID: 42, OwnerID: 1001,
+	})
+	putRecord(t, db, obs, "fam1", "listus/lists/l1", map[string]any{"title": "L1"})
+	q.items = nil
+	q.failN = 1
+	if err := saver.Run(context.Background(), Task{SpaceID: "fam1"}); err == nil {
+		t.Fatal("the queue must learn that the task failed")
+	}
+	if err := saver.Run(context.Background(), Task{SpaceID: "fam1"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := q.snapshot(); len(got) != 1 || got[0].task.Attempt != 1 {
+		t.Fatalf("queued = %+v, want one retry", got)
+	}
+	if g := getGrant(t, db, "fam1"); g.Status != dbo4ovdb.GitHubGrantStatusBroken || g.LastFailure != dbo4ovdb.GitHubGrantFailureNoAccess {
+		t.Fatalf("grant = %+v", g)
+	}
+}
+
+// Runs that find nothing waiting end even right after a commit, or they would
+// queue themselves again for as long as people keep changing things.
+func TestRunWithNothingWaitingEndsWithinCommitInterval(t *testing.T) {
+	db, q, _, saver, now := newTestHarness(t, newFakeRepo(42, 1001))
+	putGrant(t, db, "fam1", dbo4ovdb.GitHubGrantDbo{
+		Status: dbo4ovdb.GitHubGrantStatusActive, AutoSave: true, RepositoryID: 42, OwnerID: 1001,
+		LastSavedAt: now.Add(-time.Second),
+	})
+	if err := saver.Run(context.Background(), Task{SpaceID: "fam1"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := q.snapshot(); len(got) != 0 {
+		t.Fatalf("queued = %+v, want nothing", got)
+	}
+}
+
+// markerOnListDB writes the marker for the whole Space just before the second
+// list of waiting records is read: after the run has started, before it saves.
+type markerOnListDB struct {
+	dal.DB
+	lists int
+	write func()
+}
+
+func (d *markerOnListDB) ExecuteQueryToRecordsReader(ctx context.Context, q dal.Query) (dal.RecordsReader, error) {
+	if d.lists++; d.lists == 2 {
+		d.write()
+	}
+	return d.DB.ExecuteQueryToRecordsReader(ctx, q)
+}
+
+func TestMarkerWrittenDuringNormalRunStillSavesEverything(t *testing.T) {
+	repo := newFakeRepo(42, 1001)
+	db, q, obs, _, now := newTestHarness(t, repo)
+	putGrant(t, db, "fam1", dbo4ovdb.GitHubGrantDbo{
+		Status: dbo4ovdb.GitHubGrantStatusActive, AutoSave: true, RepositoryID: 42, OwnerID: 1001,
+	})
+	putRecord(t, db, nil, "fam1", "", map[string]any{"type": "family", "title": "Smiths"})
+	putRecord(t, db, nil, "fam1", "listus/lists/old", map[string]any{"title": "Old"})
+	putRecord(t, db, obs, "fam1", "listus/lists/new", map[string]any{"title": "New"})
+	q.items = nil
+	racing := &markerOnListDB{DB: db, write: func() { putMarkers(t, db, "fam1", WildcardPath) }}
+	saver, err := NewSaver(SaverConfig{
+		GetDB: func(context.Context) (dal.DB, error) { return racing, nil },
+		Queue: q,
+		CommitterFactory: func(_ context.Context, g *dbo4ovdb.GitHubGrantDbo) (Committer, error) {
+			return repo.committerFor(g.OwnerID), nil
+		},
+		Clock: func() time.Time { return *now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saver.Run(context.Background(), Task{SpaceID: "fam1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := repo.file("sneat/spaces/fam1/listus/lists/old.yaml"); !ok {
+		t.Fatalf("the marker was removed without saving everything: %v", repo.allPaths())
 	}
 }
